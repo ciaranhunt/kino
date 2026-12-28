@@ -36,28 +36,37 @@ const (
 )
 
 type Config struct {
-	Mode           string
-	Hardware       string
-	FFmpeg         string
-	FFprobe        string
-	MaxConcurrency int
-	SegmentSeconds float64
-	SessionTTL     time.Duration
-	VAAPIDevice    string
-	NVENCDevice    string
-	QSVDevice      string
+	Mode            string
+	Hardware        string
+	FFmpeg          string
+	FFprobe         string
+	MaxConcurrency  int
+	SegmentSeconds  float64
+	SessionTTL      time.Duration
+	SubtitleCache   string
+	SubtitleTimeout time.Duration
+	VAAPIDevice     string
+	NVENCDevice     string
+	QSVDevice       string
 }
 
 func LoadConfig() (Config, error) {
 	cfg := Config{
-		Mode:           envOr("KINO_TRANSCODE", "auto"),
-		Hardware:       envOr("KINO_HWACCEL", "auto"),
-		MaxConcurrency: 2,
-		SegmentSeconds: defaultSegmentSeconds,
-		SessionTTL:     2 * time.Hour,
-		VAAPIDevice:    envOr("KINO_VAAPI_DEVICE", "/dev/dri/renderD128"),
-		NVENCDevice:    envOr("KINO_NVENC_DEVICE", "/dev/nvidia0"),
-		QSVDevice:      envOr("KINO_QSV_DEVICE", "/dev/dri/renderD128"),
+		Mode:            envOr("KINO_TRANSCODE", "auto"),
+		Hardware:        envOr("KINO_HWACCEL", "auto"),
+		MaxConcurrency:  2,
+		SegmentSeconds:  defaultSegmentSeconds,
+		SessionTTL:      2 * time.Hour,
+		SubtitleCache:   strings.TrimSpace(os.Getenv("KINO_SUBTITLE_CACHE")),
+		SubtitleTimeout: defaultSubtitleTimeout,
+		VAAPIDevice:     envOr("KINO_VAAPI_DEVICE", "/dev/dri/renderD128"),
+		NVENCDevice:     envOr("KINO_NVENC_DEVICE", "/dev/nvidia0"),
+		QSVDevice:       envOr("KINO_QSV_DEVICE", "/dev/dri/renderD128"),
+	}
+	if cfg.SubtitleCache == "" {
+		if database := strings.TrimSpace(os.Getenv("KINO_DATABASE")); database != "" {
+			cfg.SubtitleCache = filepath.Join(filepath.Dir(database), "subtitle-cache")
+		}
 	}
 	var err error
 	if cfg.FFmpeg, err = resolveTool(envOr("KINO_FFMPEG", "ffmpeg")); err != nil {
@@ -194,6 +203,8 @@ type Manager struct {
 	hardwareMu    sync.Mutex
 	hardwareReady bool
 	hardware      string
+	subtitleMu    sync.Mutex
+	subtitleJobs  map[string]*subtitleJob
 }
 
 func NewManager(cfg Config) *Manager {
@@ -206,7 +217,13 @@ func NewManager(cfg Config) *Manager {
 	if cfg.SessionTTL <= 0 {
 		cfg.SessionTTL = 2 * time.Hour
 	}
-	return &Manager{cfg: cfg, sessions: make(map[string]*Session), slots: make(chan struct{}, cfg.MaxConcurrency)}
+	if cfg.SubtitleTimeout <= 0 {
+		cfg.SubtitleTimeout = defaultSubtitleTimeout
+	}
+	return &Manager{
+		cfg: cfg, sessions: make(map[string]*Session), slots: make(chan struct{}, cfg.MaxConcurrency),
+		subtitleJobs: make(map[string]*subtitleJob),
+	}
 }
 
 func (m *Manager) Enabled() bool {

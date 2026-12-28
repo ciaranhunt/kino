@@ -35,6 +35,7 @@ COPY --from=server-build /out/kino /usr/local/bin/kino
 
 ENV KINO_LISTEN_ADDR=0.0.0.0:8090 \
     KINO_POSTER_CACHE=/data/poster-cache \
+    KINO_SUBTITLE_CACHE=/data/subtitle-cache \
     KINO_DATABASE=/data/kino.sqlite \
     KINO_TRANSCODE=auto \
     KINO_HWACCEL=auto

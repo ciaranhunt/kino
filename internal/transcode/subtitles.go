@@ -3,6 +3,7 @@ package transcode
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"os"
@@ -15,7 +16,13 @@ import (
 	"kino/internal/media"
 )
 
-const subtitleTimeout = 30 * time.Second
+const defaultSubtitleTimeout = 10 * time.Minute
+
+type subtitleJob struct {
+	done chan struct{}
+	data []byte
+	err  error
+}
 
 func (m *Manager) SubtitlePlaylist(session *Session, trackID string) ([]byte, error) {
 	if _, ok := findSubtitleTrack(session, trackID); !ok {
@@ -37,14 +44,18 @@ func (m *Manager) SubtitlePlaylist(session *Session, trackID string) ([]byte, er
 }
 
 func (m *Manager) SubtitleWebVTT(ctx context.Context, session *Session, trackID string) ([]byte, error) {
-	return m.convertSubtitle(ctx, session, trackID, false)
+	return m.subtitleData(ctx, session, trackID)
 }
 
 func (m *Manager) SubtitleSegment(ctx context.Context, session *Session, trackID string) ([]byte, error) {
-	return m.convertSubtitle(ctx, session, trackID, true)
+	data, err := m.subtitleData(ctx, session, trackID)
+	if err != nil {
+		return nil, err
+	}
+	return withTimestampMap(data), nil
 }
 
-func (m *Manager) convertSubtitle(ctx context.Context, session *Session, trackID string, hlsSegment bool) ([]byte, error) {
+func (m *Manager) subtitleData(ctx context.Context, session *Session, trackID string) ([]byte, error) {
 	if session == nil {
 		return nil, ErrNotFound
 	}
@@ -52,6 +63,52 @@ func (m *Manager) convertSubtitle(ctx context.Context, session *Session, trackID
 	if !ok {
 		return nil, ErrNotFound
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	key, cachePath := m.subtitleCacheIdentity(session, track)
+	if cachePath != "" {
+		if data, ok := readSubtitleCache(cachePath); ok {
+			return data, nil
+		}
+	}
+
+	m.subtitleMu.Lock()
+	job := m.subtitleJobs[key]
+	if job == nil {
+		job = &subtitleJob{done: make(chan struct{})}
+		m.subtitleJobs[key] = job
+		go m.runSubtitleJob(job, key, cachePath, session, track)
+	}
+	m.subtitleMu.Unlock()
+
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-job.done:
+	}
+	if job.err != nil {
+		return nil, job.err
+	}
+	return append([]byte(nil), job.data...), nil
+}
+
+func (m *Manager) runSubtitleJob(job *subtitleJob, key, cachePath string, session *Session, track SubtitleTrack) {
+	runCtx, cancel := context.WithTimeout(context.Background(), m.cfg.SubtitleTimeout)
+	defer cancel()
+	data, err := m.extractSubtitle(runCtx, session, track)
+	if err == nil && cachePath != "" {
+		_ = writeSubtitleCache(cachePath, data)
+	}
+	m.subtitleMu.Lock()
+	delete(m.subtitleJobs, key)
+	m.subtitleMu.Unlock()
+	job.data = data
+	job.err = err
+	close(job.done)
+}
+
+func (m *Manager) extractSubtitle(ctx context.Context, session *Session, track SubtitleTrack) ([]byte, error) {
 	var input *os.File
 	mapSpecifier := "0:" + strconv.Itoa(track.Index)
 	if track.IsExternal {
@@ -71,8 +128,6 @@ func (m *Manager) convertSubtitle(ctx context.Context, session *Session, trackID
 	}
 	defer input.Close()
 
-	runCtx, cancel := context.WithTimeout(ctx, subtitleTimeout)
-	defer cancel()
 	args := []string{
 		"-hide_banner", "-nostdin", "-loglevel", "error",
 		"-protocol_whitelist", "file,pipe",
@@ -83,20 +138,82 @@ func (m *Manager) convertSubtitle(ctx context.Context, session *Session, trackID
 		"-f", "webvtt",
 		"pipe:1",
 	}
-	output, err := runBoundedLimit(runCtx, m.cfg.FFmpeg, args, input, maxSubtitleBytes)
+	output, err := runBoundedLimit(ctx, m.cfg.FFmpeg, args, input, maxSubtitleBytes)
 	if err != nil {
-		if errors.Is(err, ErrTooLarge) || ctx.Err() != nil {
+		if errors.Is(err, ErrTooLarge) {
 			return nil, err
+		}
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return nil, fmt.Errorf("subtitle conversion timed out: %w", context.DeadlineExceeded)
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
 		}
 		return nil, errors.New("subtitle conversion failed")
 	}
 	if !validWebVTT(output) {
 		return nil, errors.New("subtitle conversion returned invalid WebVTT")
 	}
-	if hlsSegment {
-		output = withTimestampMap(output)
-	}
 	return output, nil
+}
+
+func (m *Manager) subtitleCacheIdentity(session *Session, track SubtitleTrack) (string, string) {
+	source := filepath.Join(session.root, session.relative)
+	if track.IsExternal {
+		source = filepath.Join(session.root, track.relative)
+	}
+	var size int64
+	var modified int64
+	if info, err := os.Stat(source); err == nil {
+		size = info.Size()
+		modified = info.ModTime().UnixNano()
+	}
+	sum := sha256.Sum256([]byte(fmt.Sprintf(
+		"v1\x00%s\x00%d\x00%d\x00%d\x00%s\x00%t",
+		source, size, modified, track.Index, track.Codec, track.IsExternal,
+	)))
+	key := fmt.Sprintf("%x", sum)
+	if strings.TrimSpace(m.cfg.SubtitleCache) == "" {
+		return key, ""
+	}
+	return key, filepath.Join(m.cfg.SubtitleCache, key+".vtt")
+}
+
+func readSubtitleCache(path string) ([]byte, bool) {
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > maxSubtitleBytes {
+		return nil, false
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || !validWebVTT(data) {
+		return nil, false
+	}
+	return data, true
+}
+
+func writeSubtitleCache(path string, data []byte) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	temp, err := os.CreateTemp(dir, ".subtitle-*.tmp")
+	if err != nil {
+		return err
+	}
+	tempPath := temp.Name()
+	defer os.Remove(tempPath)
+	if _, err = temp.Write(data); err != nil {
+		temp.Close()
+		return err
+	}
+	if err = temp.Sync(); err != nil {
+		temp.Close()
+		return err
+	}
+	if err = temp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tempPath, path)
 }
 
 func openSubtitleFile(root, relative string) (*os.File, error) {

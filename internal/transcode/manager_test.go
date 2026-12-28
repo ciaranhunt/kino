@@ -21,12 +21,19 @@ func TestLoadConfigValidation(t *testing.T) {
 	t.Setenv("KINO_HWACCEL", "none")
 	t.Setenv("KINO_TRANSCODE_CONCURRENCY", "3")
 	t.Setenv("KINO_HLS_SEGMENT_SECONDS", "4")
+	databasePath := filepath.Join(t.TempDir(), "kino.sqlite")
+	t.Setenv("KINO_DATABASE", databasePath)
+	t.Setenv("KINO_SUBTITLE_CACHE", "")
 	cfg, err := LoadConfig()
 	if err != nil {
 		t.Fatal(err)
 	}
 	if cfg.Mode != "software" || cfg.Hardware != "none" || cfg.MaxConcurrency != 3 || cfg.SegmentSeconds != 4 {
 		t.Fatalf("unexpected config: %+v", cfg)
+	}
+	if cfg.SubtitleCache != filepath.Join(filepath.Dir(databasePath), "subtitle-cache") ||
+		cfg.SubtitleTimeout != defaultSubtitleTimeout {
+		t.Fatalf("unexpected subtitle config: %+v", cfg)
 	}
 	t.Setenv("KINO_TRANSCODE", "bogus")
 	if _, err := LoadConfig(); err == nil {
@@ -392,6 +399,112 @@ func TestMultipleAudioTracksAndTextSubtitles(t *testing.T) {
 		if _, err := manager.CreateSessionWithOptions(context.Background(), "user", "item", stream, invalid); !errors.Is(err, ErrInvalidTrack) {
 			t.Fatalf("invalid options %+v err=%v", invalid, err)
 		}
+	}
+}
+
+func TestSubtitleCacheDeduplicatesExtractionAndMapsHLS(t *testing.T) {
+	root := t.TempDir()
+	subtitlePath := filepath.Join(root, "Movie.srt")
+	if err := os.WriteFile(subtitlePath, []byte(
+		"1\n00:00:00,000 --> 00:00:02,500\nCached subtitle\n",
+	), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	countPath := filepath.Join(root, "calls")
+	ffmpegPath := filepath.Join(root, "fake-ffmpeg")
+	script := "#!/bin/sh\nprintf x >> '" + countPath + "'\n" +
+		"printf 'WEBVTT\\n\\n00:00:00.000 --> 00:00:02.500\\nCached subtitle\\n'\n"
+	if err := os.WriteFile(ffmpegPath, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cacheDir := filepath.Join(root, "cache")
+	manager := NewManager(Config{
+		FFmpeg: ffmpegPath, SubtitleCache: cacheDir, SubtitleTimeout: time.Minute,
+	})
+	session := &Session{
+		root: root, relative: "Movie.mkv",
+		Profile: SourceProfile{
+			DurationMs: 5000,
+			SubtitleTracks: []SubtitleTrack{{
+				ID: "subtitle-0", Index: 5, Kind: "external", Codec: "subrip", IsExternal: true,
+				relative: "Movie.srt",
+			}},
+		},
+	}
+
+	first, err := manager.SubtitleWebVTT(context.Background(), session, "subtitle-0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !validWebVTT(first) || !strings.Contains(string(first), "Cached subtitle") {
+		t.Fatalf("first WebVTT: %s", first)
+	}
+	second, err := manager.SubtitleWebVTT(context.Background(), session, "subtitle-0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(second) != string(first) {
+		t.Fatalf("cached WebVTT changed: %s", second)
+	}
+	segment, err := manager.SubtitleSegment(context.Background(), session, "subtitle-0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(segment), "X-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:0") {
+		t.Fatalf("HLS subtitle segment: %s", segment)
+	}
+
+	restarted := NewManager(Config{
+		FFmpeg: ffmpegPath, SubtitleCache: cacheDir, SubtitleTimeout: time.Minute,
+	})
+	if _, err := restarted.SubtitleWebVTT(context.Background(), session, "subtitle-0"); err != nil {
+		t.Fatal(err)
+	}
+	calls, err := os.ReadFile(countPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(calls) != "x" {
+		t.Fatalf("FFmpeg calls=%q want 1", calls)
+	}
+	if matches, err := filepath.Glob(filepath.Join(cacheDir, "*.vtt")); err != nil || len(matches) != 1 {
+		t.Fatalf("subtitle cache files=%v err=%v", matches, err)
+	}
+}
+
+func TestSubtitleTimeoutReturnsDeadlineExceeded(t *testing.T) {
+	root := t.TempDir()
+	subtitlePath := filepath.Join(root, "Movie.srt")
+	if err := os.WriteFile(subtitlePath, []byte(
+		"1\n00:00:00,000 --> 00:00:02,500\nSlow subtitle\n",
+	), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ffmpegPath := filepath.Join(root, "slow-ffmpeg")
+	if err := os.WriteFile(ffmpegPath, []byte("#!/bin/sh\nexec sleep 2\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	manager := NewManager(Config{
+		FFmpeg: ffmpegPath, SubtitleCache: filepath.Join(root, "cache"),
+		SubtitleTimeout: 30 * time.Millisecond,
+	})
+	session := &Session{
+		root: root, relative: "Movie.mkv",
+		Profile: SourceProfile{
+			DurationMs: 5000,
+			SubtitleTracks: []SubtitleTrack{{
+				ID: "subtitle-0", Index: 5, Kind: "external", Codec: "subrip", IsExternal: true,
+				relative: "Movie.srt",
+			}},
+		},
+	}
+	started := time.Now()
+	_, err := manager.SubtitleWebVTT(context.Background(), session, "subtitle-0")
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("timeout error=%v", err)
+	}
+	if elapsed := time.Since(started); elapsed > time.Second {
+		t.Fatalf("timeout took %s", elapsed)
 	}
 }
 

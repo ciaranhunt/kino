@@ -58,6 +58,7 @@ export KINO_DATABASE="$PWD/data/kino.sqlite"
 | `KINO_HWACCEL` | `auto` | `auto` 按 VAAPI、NVENC、QSV 探测；`none` 使用软件；也可指定单一编码后端 |
 | `KINO_TRANSCODE_CONCURRENCY` | `2` | 同时运行的 FFmpeg 分片任务数，范围 1–16 |
 | `KINO_HLS_SEGMENT_SECONDS` | `6` | HLS 目标分片时长，范围 2–12 秒 |
+| `KINO_SUBTITLE_CACHE` | 数据库目录下的 `subtitle-cache` | 已转换字幕的持久缓存目录；媒体文件变化后自动重新提取 |
 | `KINO_FFMPEG` / `KINO_FFPROBE` | `ffmpeg` / `ffprobe` | FFmpeg 与 FFprobe 可执行文件 |
 | `KINO_VAAPI_DEVICE` | `/dev/dri/renderD128` | VAAPI 渲染设备 |
 | `KINO_QSV_DEVICE` | `/dev/dri/renderD128` | Intel QSV 设备 |
