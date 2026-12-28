@@ -72,7 +72,7 @@ export KINO_DATABASE="$PWD/data/kino.sqlite"
 - 只有容器不兼容时，可按关键帧对齐复制 H.264 视频和兼容音频并重新封装为 MPEG-TS HLS；音频不兼容时只把音轨转为 AAC。
 - HEVC 等视频需要转换时输出 H.264/AAC，按片源分辨率提供最多 1080p、720p、480p 档位，不放大低分辨率片源。
 - 播放决策返回全部音轨、可转换文本字幕和当前选择。Web 播放页可以切换音轨、显示或关闭字幕，并在重建播放会话时保留当前时间。
-- 外挂字幕仅发现与视频同目录、同主文件名的 `.srt`、`.ass`、`.ssa` 和 `.vtt` 普通文件；内嵌 SubRip、ASS/SSA、WebVTT 和 mov_text 也可按需转换为 WebVTT。字幕转换受 30 秒超时和 32 MiB 输出上限约束，不写入持久缓存。
+- 外挂字幕仅发现与视频同目录、同主文件名的 `.srt`、`.ass`、`.ssa` 和 `.vtt` 普通文件；内嵌 SubRip、ASS/SSA、WebVTT 和 mov_text 也可按需转换为 WebVTT。字幕转换受 10 分钟超时和 32 MiB 输出上限约束，结果写入 `KINO_SUBTITLE_CACHE` 供后续播放复用。
 - Emby `PlaybackInfo` 返回 `MediaStreams` 和默认音轨/字幕索引，并接受 `AudioStreamIndex`、`SubtitleStreamIndex`；`-1` 表示关闭字幕。轨道选择绑定到对应 HLS 会话。
 - 每个分片请求都会重新检查登录身份、播放会话归属和当前媒体库授权；撤权、过期、跨账号和不存在的分片均被拒绝。
 - 硬件探测和实际分片编码失败时，会在同一时间范围回退软件编码，并在当前进程内停用失败硬件后端。`KINO_TRANSCODE=disabled` 可立即保留纯原片模式。
