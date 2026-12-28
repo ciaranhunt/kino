@@ -1,0 +1,30 @@
+#!/bin/sh
+set -eu
+base=${KINO_CONFIG_DIR:-/etc/kino}
+views=${KINO_VIEWS_DIR:-/run/kino}
+case "$1" in
+start)
+    install -d -m 0755 "$views"
+    chmod 0755 "$views"
+    for kind in movies series; do
+        target="$views/$kind"
+        src=$(cat "$base/$kind.path")
+        [ -d "$src" ] && [ "$(realpath "$src")" != / ] || exit 1
+        if mountpoint -q "$target"; then exit 1; fi
+        install -d -m 0700 "$target"
+        "$base/bindfs" -o ro,nosuid,nodev,noexec,default_permissions \
+            --force-user=10001 --force-group=10001 --perms='0000,u+rD' \
+            --xattr-none --chmod-deny --chown-deny --chgrp-deny "$src" "$target"
+        mountpoint -q "$target"
+    done
+    ;;
+stop)
+    for target in "$views/movies" "$views/series"; do
+        if mountpoint -q "$target"; then
+            case "$(findmnt -n -o FSTYPE -M "$target")" in fuse|fuse.bindfs)  ;; *) exit 1 ;; esac
+            umount "$target"
+        fi
+    done
+    ;;
+*) exit 2 ;;
+esac

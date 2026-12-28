@@ -1,0 +1,13 @@
+/data/
+/kino
+/kino.exe
+*.test
+*.out
+*.log
+.env
+.DS_Store
+Thumbs.db
+*.tmp
+*.swp
+
+frontend/node_modules/

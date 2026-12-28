@@ -1,0 +1,258 @@
+{
+  "version": 1,
+  "description": "Representative movie and series filenames for v1 scanner regression coverage.",
+  "cases": [
+    {
+      "name": "movie dotted year",
+      "libraryType": "movies",
+      "path": "The.Matrix.1999.mkv",
+      "expected": {"matched": true, "kind": "movie", "title": "The Matrix", "year": 1999}
+    },
+    {
+      "name": "movie parenthesized year",
+      "libraryType": "movies",
+      "path": "The Matrix (1999).mkv",
+      "expected": {"matched": true, "kind": "movie", "title": "The Matrix", "year": 1999}
+    },
+    {
+      "name": "movie parenthesized year and release tags",
+      "libraryType": "movies",
+      "path": "Inception (2010) 1080p BluRay x264.mkv",
+      "expected": {"matched": true, "kind": "movie", "title": "Inception", "year": 2010}
+    },
+    {
+      "name": "movie dotted release tags",
+      "libraryType": "movies",
+      "path": "Parasite.2019.1080p.BluRay.x264.mp4",
+      "expected": {"matched": true, "kind": "movie", "title": "Parasite", "year": 2019}
+    },
+    {
+      "name": "movie web dl tag",
+      "libraryType": "movies",
+      "path": "Dune.Part.Two.2024.2160p.WEB-DL.mkv",
+      "expected": {"matched": true, "kind": "movie", "title": "Dune Part Two", "year": 2024}
+    },
+    {
+      "name": "movie title containing a year",
+      "libraryType": "movies",
+      "path": "Blade.Runner.2049.2017.1080p.mkv",
+      "expected": {"matched": true, "kind": "movie", "title": "Blade Runner 2049", "year": 2017}
+    },
+    {
+      "name": "movie title beginning with a year",
+      "libraryType": "movies",
+      "path": "2001.A.Space.Odyssey.1968.mkv",
+      "expected": {"matched": true, "kind": "movie", "title": "2001 A Space Odyssey", "year": 1968}
+    },
+    {
+      "name": "movie numeric title",
+      "libraryType": "movies",
+      "path": "1917.2019.1080p.mkv",
+      "expected": {"matched": true, "kind": "movie", "title": "1917", "year": 2019}
+    },
+    {
+      "name": "movie roman numeral title",
+      "libraryType": "movies",
+      "path": "The.Godfather.Part.II.1974.BluRay.mkv",
+      "expected": {"matched": true, "kind": "movie", "title": "The Godfather Part II", "year": 1974}
+    },
+    {
+      "name": "movie unicode title",
+      "libraryType": "movies",
+      "path": "Amélie.2001.720p.mkv",
+      "expected": {"matched": true, "kind": "movie", "title": "Amélie", "year": 2001}
+    },
+    {
+      "name": "movie underscores and hdr",
+      "libraryType": "movies",
+      "path": "Movie_Name_2024_2160p_HDR10.mkv",
+      "expected": {"matched": true, "kind": "movie", "title": "Movie Name", "year": 2024}
+    },
+    {
+      "name": "movie parenthesized year before tags",
+      "libraryType": "movies",
+      "path": "Arrival (2016).1080p.mkv",
+      "expected": {"matched": true, "kind": "movie", "title": "Arrival", "year": 2016}
+    },
+    {
+      "name": "movie edition before release tags",
+      "libraryType": "movies",
+      "path": "Interstellar.2014.IMAX.1080p.BluRay.x265.mkv",
+      "expected": {"matched": true, "kind": "movie", "title": "Interstellar IMAX", "year": 2014}
+    },
+    {
+      "name": "movie spaced year",
+      "libraryType": "movies",
+      "path": "Title - 2021.mkv",
+      "expected": {"matched": true, "kind": "movie", "title": "Title", "year": 2021}
+    },
+    {
+      "name": "movie without year",
+      "libraryType": "movies",
+      "path": "No.Year.Movie.mkv",
+      "expected": {"matched": true, "kind": "movie", "title": "No Year Movie", "year": 0}
+    },
+    {
+      "name": "movie hyphenated title",
+      "libraryType": "movies",
+      "path": "Spider-Man.2002.1080p.mkv",
+      "expected": {"matched": true, "kind": "movie", "title": "Spider-Man", "year": 2002}
+    },
+    {
+      "name": "movie apostrophe title",
+      "libraryType": "movies",
+      "path": "Le.Fabuleux.Destin.d'Amélie.Poulain.2001.mkv",
+      "expected": {"matched": true, "kind": "movie", "title": "Le Fabuleux Destin d'Amélie Poulain", "year": 2001}
+    },
+    {
+      "name": "episode standard marker",
+      "libraryType": "series",
+      "path": "Show.S01E01.mp4",
+      "expected": {"matched": true, "kind": "episode", "title": "Show S01E01", "seriesTitle": "Show", "seasonNumber": 1, "episodeNumber": 1}
+    },
+    {
+      "name": "episode unpadded marker",
+      "libraryType": "series",
+      "path": "Show.S1E2.mkv",
+      "expected": {"matched": true, "kind": "episode", "title": "Show S01E02", "seriesTitle": "Show", "seasonNumber": 1, "episodeNumber": 2}
+    },
+    {
+      "name": "episode series year",
+      "libraryType": "series",
+      "path": "Show.2020.S02E03.mkv",
+      "expected": {"matched": true, "kind": "episode", "title": "Show S02E03", "seriesTitle": "Show", "year": 2020, "seasonNumber": 2, "episodeNumber": 3}
+    },
+    {
+      "name": "episode parenthesized series year",
+      "libraryType": "series",
+      "path": "Show (2021) - S01E01 - Pilot.mkv",
+      "expected": {"matched": true, "kind": "episode", "title": "Show S01E01", "seriesTitle": "Show", "year": 2021, "seasonNumber": 1, "episodeNumber": 1}
+    },
+    {
+      "name": "episode underscores and release tags",
+      "libraryType": "series",
+      "path": "Show_Name_S03E07_1080p.mkv",
+      "expected": {"matched": true, "kind": "episode", "title": "Show Name S03E07", "seriesTitle": "Show Name", "seasonNumber": 3, "episodeNumber": 7}
+    },
+    {
+      "name": "episode repack",
+      "libraryType": "series",
+      "path": "Show.S04E08.REPACK.720p.mkv",
+      "expected": {"matched": true, "kind": "episode", "title": "Show S04E08", "seriesTitle": "Show", "seasonNumber": 4, "episodeNumber": 8}
+    },
+    {
+      "name": "episode x notation",
+      "libraryType": "series",
+      "path": "Show - 2x03 - Episode.mkv",
+      "expected": {"matched": true, "kind": "episode", "title": "Show S02E03", "seriesTitle": "Show", "seasonNumber": 2, "episodeNumber": 3}
+    },
+    {
+      "name": "episode named season and episode",
+      "libraryType": "series",
+      "path": "Show Season 2 Episode 4.mkv",
+      "expected": {"matched": true, "kind": "episode", "title": "Show S02E04", "seriesTitle": "Show", "seasonNumber": 2, "episodeNumber": 4}
+    },
+    {
+      "name": "episode multi episode marker",
+      "libraryType": "series",
+      "path": "Show.S01E01E02.mkv",
+      "expected": {"matched": true, "kind": "episode", "title": "Show S01E01", "seriesTitle": "Show", "seasonNumber": 1, "episodeNumber": 1}
+    },
+    {
+      "name": "episode lowercase marker",
+      "libraryType": "series",
+      "path": "show.s10e12.mkv",
+      "expected": {"matched": true, "kind": "episode", "title": "show S10E12", "seriesTitle": "show", "seasonNumber": 10, "episodeNumber": 12}
+    },
+    {
+      "name": "episode dotted series name",
+      "libraryType": "series",
+      "path": "Series.Name.S01E01.2160p.mkv",
+      "expected": {"matched": true, "kind": "episode", "title": "Series Name S01E01", "seriesTitle": "Series Name", "seasonNumber": 1, "episodeNumber": 1}
+    },
+    {
+      "name": "episode specials",
+      "libraryType": "series",
+      "path": "Show.S00E01.mkv",
+      "expected": {"matched": true, "kind": "episode", "title": "Show S00E01", "seriesTitle": "Show", "seasonNumber": 0, "episodeNumber": 1}
+    },
+    {
+      "name": "episode year and web dl",
+      "libraryType": "series",
+      "path": "Show.2019.S05E10.1080p.WEB-DL.mkv",
+      "expected": {"matched": true, "kind": "episode", "title": "Show S05E10", "seriesTitle": "Show", "year": 2019, "seasonNumber": 5, "episodeNumber": 10}
+    },
+    {
+      "name": "episode release tag before marker",
+      "libraryType": "series",
+      "path": "Show.2024.1080p.S01E01.mkv",
+      "expected": {"matched": true, "kind": "episode", "title": "Show S01E01", "seriesTitle": "Show", "year": 2024, "seasonNumber": 1, "episodeNumber": 1}
+    },
+    {
+      "name": "episode standard season two",
+      "libraryType": "series",
+      "path": "Show.S02E05.mkv",
+      "expected": {"matched": true, "kind": "episode", "title": "Show S02E05", "seriesTitle": "Show", "seasonNumber": 2, "episodeNumber": 5}
+    },
+    {
+      "name": "episode standard season three",
+      "libraryType": "series",
+      "path": "Show.S03E09.1080p.mkv",
+      "expected": {"matched": true, "kind": "episode", "title": "Show S03E09", "seriesTitle": "Show", "seasonNumber": 3, "episodeNumber": 9}
+    },
+    {
+      "name": "movie directory fallback",
+      "libraryType": "movies",
+      "path": "The Matrix (1999)/movie.mkv",
+      "expected": {"matched": true, "kind": "movie", "title": "The Matrix", "year": 1999}
+    },
+    {
+      "name": "movie directory supplies year",
+      "libraryType": "movies",
+      "path": "Arrival (2016)/Arrival.mkv",
+      "expected": {"matched": true, "kind": "movie", "title": "Arrival", "year": 2016}
+    },
+    {
+      "name": "episode bare marker with season directory",
+      "libraryType": "series",
+      "path": "Severance/Season 01/S01E02.mkv",
+      "expected": {"matched": true, "kind": "episode", "title": "Severance S01E02", "seriesTitle": "Severance", "seasonNumber": 1, "episodeNumber": 2}
+    },
+    {
+      "name": "episode bare x marker with year directory",
+      "libraryType": "series",
+      "path": "Dark (2017)/Season 2/02x03.mkv",
+      "expected": {"matched": true, "kind": "episode", "title": "Dark S02E03", "seriesTitle": "Dark", "year": 2017, "seasonNumber": 2, "episodeNumber": 3}
+    },
+    {
+      "name": "ignore text file",
+      "libraryType": "movies",
+      "path": "notes.txt",
+      "expected": {"matched": false}
+    },
+    {
+      "name": "reject ambiguous bare episode at root",
+      "libraryType": "series",
+      "path": "S01E01.mkv",
+      "expected": {"matched": false}
+    },
+    {
+      "name": "reject episode in movie library",
+      "libraryType": "movies",
+      "path": "Show.S01E01.mkv",
+      "expected": {"matched": false}
+    },
+    {
+      "name": "reject movie in series library",
+      "libraryType": "series",
+      "path": "The.Matrix.1999.mkv",
+      "expected": {"matched": false}
+    },
+    {
+      "name": "reject series file without episode marker",
+      "libraryType": "series",
+      "path": "Show.2024.1080p.mkv",
+      "expected": {"matched": false}
+    }
+  ]
+}

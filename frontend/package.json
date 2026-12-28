@@ -1,0 +1,1 @@
+{"name":"kino-ui","private":true,"type":"module","scripts":{"build":"vue-tsc --noEmit && vite build","format":"prettier --write src"},"dependencies":{"hls.js":"^1.6.15","lucide-vue-next":"0.468.0","vue":"3.5.47"},"devDependencies":{"@vitejs/plugin-vue":"5.2.4","prettier":"3.6.2","typescript":"5.9.3","vite":"6.4.3","vue-tsc":"3.4.3"}}

@@ -1,0 +1,35 @@
+services:
+  kino:
+    build:
+      context: .
+    image: kino:local
+    restart: unless-stopped
+    environment:
+      KINO_LISTEN_ADDR: 0.0.0.0:8090
+      KINO_DATABASE: /data/kino.sqlite
+      KINO_SESSION_SECRET: ${KINO_SESSION_SECRET:?set KINO_SESSION_SECRET to at least 32 random bytes}
+      KINO_SECURE_COOKIES: ${KINO_SECURE_COOKIES:-false}
+      KINO_TRANSCODE: ${KINO_TRANSCODE:-auto}
+      KINO_HWACCEL: ${KINO_HWACCEL:-auto}
+    ports:
+      - "${KINO_BIND_ADDR:-127.0.0.1}:${KINO_PORT:-8090}:8090"
+    volumes:
+      - kino-data:/data
+      - "${KINO_MEDIA_ROOT:-./media}:/media:ro"
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8090/api/v1/healthz >/dev/null || exit 1"]
+      interval: 30s
+      timeout: 3s
+      start_period: 10s
+      retries: 3
+
+volumes:
+  kino-data:
+    name: kino-data

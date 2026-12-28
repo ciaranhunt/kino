@@ -1,0 +1,25 @@
+# Example systemd unit. Copy to /etc/systemd/system/kino.service and replace
+# every @...@ value with the paths and container name used by your deployment.
+[Unit]
+Description=Kino media server
+Requires=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+Environment=KINO_CONFIG_DIR=@CONFIG_DIR@
+Environment=KINO_VIEWS_DIR=@VIEWS_DIR@
+Environment=KINO_CONTAINER_NAME=@CONTAINER_NAME@
+UMask=0077
+ExecStart=/bin/sh -ec '@CONFIG_DIR@/views start && exec /usr/bin/docker start -a @CONTAINER_NAME@'
+ExecStop=-/usr/bin/docker stop -t 15 @CONTAINER_NAME@
+ExecStop=@CONFIG_DIR@/views stop
+ExecStopPost=@CONFIG_DIR@/views stop
+Restart=always
+RestartSec=20
+TimeoutStopSec=50
+
+[Install]
+WantedBy=multi-user.target

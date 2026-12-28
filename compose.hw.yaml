@@ -1,0 +1,8 @@
+# Optional hardware acceleration overlay for Intel VAAPI on Linux.
+# Usage: docker compose -f compose.yaml -f compose.hw.yaml up -d --build
+services:
+  kino:
+    devices:
+      - /dev/dri/renderD128:/dev/dri/renderD128
+    group_add:
+      - "${KINO_RENDER_GID:-105}"
