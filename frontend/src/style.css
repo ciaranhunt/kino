@@ -531,6 +531,33 @@ video {
   background: black;
   border-radius: 20px;
 }
+.track-controls {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-top: 14px;
+}
+.track-controls label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 210px;
+  padding: 7px 9px 7px 15px;
+  border-radius: 18px;
+  color: var(--dim);
+  font-size: 13px;
+}
+.track-controls select {
+  flex: 1;
+  min-width: 0;
+  padding: 8px 30px 8px 10px;
+  border-radius: 12px;
+  background-color: #07101e86;
+  text-overflow: ellipsis;
+}
+.track-controls select:disabled {
+  opacity: 0.5;
+}
 .cinema p {
   margin: 16px 0;
 }

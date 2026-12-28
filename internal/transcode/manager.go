@@ -21,15 +21,17 @@ import (
 )
 
 var (
-	ErrDisabled = errors.New("transcoding is disabled")
-	ErrBusy     = errors.New("transcode capacity is busy")
-	ErrNotFound = errors.New("playback session or variant not found")
-	ErrTooLarge = errors.New("transcoded output exceeded the safety limit")
+	ErrDisabled     = errors.New("transcoding is disabled")
+	ErrBusy         = errors.New("transcode capacity is busy")
+	ErrNotFound     = errors.New("playback session or variant not found")
+	ErrInvalidTrack = errors.New("playback track is not available")
+	ErrTooLarge     = errors.New("transcoded output exceeded the safety limit")
 )
 
 const (
 	defaultSegmentSeconds = 6.0
 	maxSegmentBytes       = 64 << 20
+	maxSubtitleBytes      = 32 << 20
 	maxActiveSessions     = 256
 )
 
@@ -113,15 +115,52 @@ func envOr(key, fallback string) string {
 }
 
 type SourceProfile struct {
-	Container    string `json:"container"`
-	DurationMs   int64  `json:"durationMs"`
-	Width        int    `json:"width"`
-	Height       int    `json:"height"`
-	VideoCodec   string `json:"videoCodec"`
-	AudioCodec   string `json:"audioCodec,omitempty"`
-	HasVideo     bool   `json:"-"`
-	HasAudio     bool   `json:"-"`
-	CopySegments bool   `json:"-"`
+	Container        string          `json:"container"`
+	DurationMs       int64           `json:"durationMs"`
+	Width            int             `json:"width"`
+	Height           int             `json:"height"`
+	VideoCodec       string          `json:"videoCodec"`
+	AudioCodec       string          `json:"audioCodec,omitempty"`
+	AudioTracks      []AudioTrack    `json:"audioTracks,omitempty"`
+	SubtitleTracks   []SubtitleTrack `json:"subtitleTracks,omitempty"`
+	VideoStreamIndex int             `json:"-"`
+	HasVideo         bool            `json:"-"`
+	HasAudio         bool            `json:"-"`
+	CopySegments     bool            `json:"-"`
+}
+
+type AudioTrack struct {
+	ID            string `json:"id"`
+	Index         int    `json:"streamIndex"`
+	Codec         string `json:"codec"`
+	Profile       string `json:"profile,omitempty"`
+	Language      string `json:"language,omitempty"`
+	Title         string `json:"title,omitempty"`
+	Channels      int    `json:"channels,omitempty"`
+	ChannelLayout string `json:"channelLayout,omitempty"`
+	IsDefault     bool   `json:"isDefault"`
+}
+
+type SubtitleTrack struct {
+	ID         string `json:"id"`
+	Index      int    `json:"streamIndex"`
+	Kind       string `json:"kind"`
+	Codec      string `json:"codec"`
+	Language   string `json:"language,omitempty"`
+	Title      string `json:"title,omitempty"`
+	IsDefault  bool   `json:"isDefault"`
+	IsForced   bool   `json:"isForced,omitempty"`
+	IsExternal bool   `json:"isExternal"`
+	relative   string
+}
+
+type PlaybackOptions struct {
+	AudioTrackID        string
+	AudioStreamIndex    *int
+	SubtitleTrackID     string
+	SubtitleSpecified   bool
+	SubtitleDisabled    bool
+	SubtitleStreamIndex *int
 }
 
 type Variant struct {
@@ -134,14 +173,17 @@ type Variant struct {
 }
 
 type Session struct {
-	ID        string
-	UserID    string
-	ItemID    string
-	Profile   SourceProfile
-	Variants  []Variant
-	ExpiresAt time.Time
-	root      string
-	relative  string
+	ID                 string
+	UserID             string
+	ItemID             string
+	Profile            SourceProfile
+	Variants           []Variant
+	SelectedAudioID    string
+	SelectedSubtitleID string
+	DefaultAudioID     string
+	ExpiresAt          time.Time
+	root               string
+	relative           string
 }
 
 type Manager struct {
@@ -172,6 +214,10 @@ func (m *Manager) Enabled() bool {
 }
 
 func (m *Manager) CreateSession(ctx context.Context, userID, itemID string, stream *media.Stream) (*Session, error) {
+	return m.CreateSessionWithOptions(ctx, userID, itemID, stream, PlaybackOptions{})
+}
+
+func (m *Manager) CreateSessionWithOptions(ctx context.Context, userID, itemID string, stream *media.Stream, options PlaybackOptions) (*Session, error) {
 	if !m.Enabled() {
 		return nil, ErrDisabled
 	}
@@ -185,6 +231,22 @@ func (m *Manager) CreateSession(ctx context.Context, userID, itemID string, stre
 	if strings.EqualFold(profile.VideoCodec, "h264") {
 		profile.CopySegments = m.keyframesAligned(ctx, stream.Root, stream.Relative, profile.DurationMs)
 	}
+	audio, selectedAudioID, defaultAudioID, err := selectAudioTrack(profile.AudioTracks, options)
+	if err != nil {
+		return nil, err
+	}
+	_, selectedSubtitleID, err := selectSubtitleTrack(profile.SubtitleTracks, options)
+	if err != nil {
+		return nil, err
+	}
+	profile.HasAudio = audio.ID != ""
+	if profile.HasAudio {
+		// The selected track drives copy/transcode and direct-play decisions.
+		// The complete list remains in AudioTracks for clients.
+		profile.AudioCodec = audio.Codec
+	} else {
+		profile.AudioCodec = ""
+	}
 	variants := variantsFor(profile)
 	if len(variants) == 0 {
 		return nil, errors.New("source has no playable video")
@@ -195,7 +257,9 @@ func (m *Manager) CreateSession(ctx context.Context, userID, itemID string, stre
 	}
 	session := &Session{
 		ID: id, UserID: userID, ItemID: itemID, Profile: profile, Variants: variants,
-		ExpiresAt: time.Now().Add(m.cfg.SessionTTL), root: stream.Root, relative: stream.Relative,
+		SelectedAudioID: selectedAudioID, SelectedSubtitleID: selectedSubtitleID,
+		DefaultAudioID: defaultAudioID,
+		ExpiresAt:      time.Now().Add(m.cfg.SessionTTL), root: stream.Root, relative: stream.Relative,
 	}
 	m.addSession(session)
 	return session, nil
@@ -282,10 +346,22 @@ func (m *Manager) probe(ctx context.Context, root, relative string) (SourceProfi
 	}
 	var result struct {
 		Streams []struct {
-			CodecType string `json:"codec_type"`
-			CodecName string `json:"codec_name"`
-			Width     int    `json:"width"`
-			Height    int    `json:"height"`
+			Index         int    `json:"index"`
+			CodecType     string `json:"codec_type"`
+			CodecName     string `json:"codec_name"`
+			Profile       string `json:"profile"`
+			Width         int    `json:"width"`
+			Height        int    `json:"height"`
+			Channels      int    `json:"channels"`
+			ChannelLayout string `json:"channel_layout"`
+			Disposition   struct {
+				Default int `json:"default"`
+				Forced  int `json:"forced"`
+			} `json:"disposition"`
+			Tags struct {
+				Language string `json:"language"`
+				Title    string `json:"title"`
+			} `json:"tags"`
 		} `json:"streams"`
 		Format struct {
 			FormatName string `json:"format_name"`
@@ -299,20 +375,55 @@ func (m *Manager) probe(ctx context.Context, root, relative string) (SourceProfi
 	if duration, err := strconv.ParseFloat(result.Format.Duration, 64); err == nil && duration > 0 {
 		profile.DurationMs = int64(duration * 1000)
 	}
+	maxStreamIndex := 0
 	for _, stream := range result.Streams {
+		maxStreamIndex = max(maxStreamIndex, stream.Index)
 		switch stream.CodecType {
 		case "video":
 			if !profile.HasVideo {
 				profile.HasVideo = true
 				profile.VideoCodec = strings.ToLower(stream.CodecName)
 				profile.Width, profile.Height = stream.Width, stream.Height
+				profile.VideoStreamIndex = stream.Index
 			}
 		case "audio":
-			if !profile.HasAudio {
-				profile.HasAudio = true
-				profile.AudioCodec = strings.ToLower(stream.CodecName)
+			profile.HasAudio = true
+			profile.AudioTracks = append(profile.AudioTracks, AudioTrack{
+				Index: stream.Index, Codec: strings.ToLower(stream.CodecName),
+				Profile:  strings.TrimSpace(stream.Profile),
+				Language: strings.TrimSpace(stream.Tags.Language),
+				Title:    strings.TrimSpace(stream.Tags.Title),
+				Channels: stream.Channels, ChannelLayout: strings.TrimSpace(stream.ChannelLayout),
+				IsDefault: stream.Disposition.Default != 0,
+			})
+		case "subtitle":
+			codec := strings.ToLower(stream.CodecName)
+			if convertibleSubtitleCodecs[codec] {
+				profile.SubtitleTracks = append(profile.SubtitleTracks, SubtitleTrack{
+					Index: stream.Index, Kind: "embedded", Codec: codec,
+					Language:  strings.TrimSpace(stream.Tags.Language),
+					Title:     strings.TrimSpace(stream.Tags.Title),
+					IsDefault: stream.Disposition.Default != 0,
+					IsForced:  stream.Disposition.Forced != 0,
+				})
 			}
 		}
+	}
+	external := discoverExternalSubtitles(root, relative)
+	for index := range external {
+		external[index].Index = maxStreamIndex + 1 + index
+		profile.SubtitleTracks = append(profile.SubtitleTracks, external[index])
+	}
+	assignTrackIDs(profile.AudioTracks, profile.SubtitleTracks)
+	if len(profile.AudioTracks) > 0 {
+		selected := profile.AudioTracks[0]
+		for _, track := range profile.AudioTracks {
+			if track.IsDefault {
+				selected = track
+				break
+			}
+		}
+		profile.AudioCodec = selected.Codec
 	}
 	return profile, nil
 }
@@ -450,6 +561,25 @@ func (m *Manager) MasterPlaylist(session *Session) []byte {
 	var body strings.Builder
 	body.WriteString("#EXTM3U\n#EXT-X-VERSION:3\n")
 	body.WriteString("#EXT-X-INDEPENDENT-SEGMENTS\n")
+	hasSubtitle := false
+	if track, ok := findSubtitleTrack(session, session.SelectedSubtitleID); ok {
+		hasSubtitle = true
+		body.WriteString("#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"subs\",NAME=\"")
+		body.WriteString(quotePlaylistValue(subtitleDisplayTitle(track)))
+		body.WriteString("\"")
+		if track.Language != "" {
+			body.WriteString(",LANGUAGE=\"")
+			body.WriteString(quotePlaylistValue(track.Language))
+			body.WriteString("\"")
+		}
+		body.WriteString(",DEFAULT=YES,AUTOSELECT=YES")
+		if track.IsForced {
+			body.WriteString(",FORCED=YES")
+		}
+		body.WriteString(",URI=\"subtitles/")
+		body.WriteString(track.ID)
+		body.WriteString("/index.m3u8\"\n")
+	}
 	for _, variant := range session.Variants {
 		body.WriteString("#EXT-X-STREAM-INF:BANDWIDTH=")
 		body.WriteString(strconv.Itoa(variant.Bandwidth))
@@ -457,6 +587,9 @@ func (m *Manager) MasterPlaylist(session *Session) []byte {
 		body.WriteString(strconv.Itoa(variant.Width))
 		body.WriteByte('x')
 		body.WriteString(strconv.Itoa(variant.Height))
+		if hasSubtitle {
+			body.WriteString(",SUBTITLES=\"subs\"")
+		}
 		body.WriteByte('\n')
 		body.WriteString(variant.ID)
 		body.WriteString("/index.m3u8\n")
@@ -657,7 +790,11 @@ func (m *Manager) segmentArgs(session *Session, variant Variant, startMs, durati
 		"-map", "0:v:0",
 	}
 	if session.Profile.HasAudio {
-		args = append(args, "-map", "0:a:0?")
+		if track, ok := findAudioTrack(session, session.SelectedAudioID); ok {
+			args = append(args, "-map", fmt.Sprintf("0:%d", track.Index))
+		} else {
+			args = append(args, "-map", "0:a:0?")
+		}
 	}
 	if variant.VideoCopy {
 		args = append(args, "-c:v", "copy")
@@ -723,8 +860,12 @@ func (b *boundedBuffer) Write(p []byte) (int, error) {
 }
 
 func runBounded(ctx context.Context, executable string, args []string, input *os.File) ([]byte, error) {
+	return runBoundedLimit(ctx, executable, args, input, maxSegmentBytes)
+}
+
+func runBoundedLimit(ctx context.Context, executable string, args []string, input *os.File, limit int) ([]byte, error) {
 	var output boundedBuffer
-	output.limit = maxSegmentBytes
+	output.limit = limit
 	cmd := exec.CommandContext(ctx, executable, args...)
 	if input != nil {
 		cmd.ExtraFiles = []*os.File{input}
@@ -774,4 +915,22 @@ func Recommendation(profile SourceProfile) (recommended, reason string) {
 		return "hls", "audio_codec"
 	}
 	return "hls", "container"
+}
+
+// Recommendation accounts for the audio track bound to this temporary session.
+// The source profile's audio codec already reflects that selection. A different
+// but otherwise compatible track still requires HLS because direct playback
+// would expose the file's original default audio stream.
+func (session *Session) Recommendation() (recommended, reason string) {
+	if session == nil {
+		return "direct", "no_video"
+	}
+	recommended, reason = Recommendation(session.Profile)
+	if recommended == "direct" &&
+		session.SelectedAudioID != "" &&
+		session.DefaultAudioID != "" &&
+		session.SelectedAudioID != session.DefaultAudioID {
+		return "hls", "audio_track"
+	}
+	return recommended, reason
 }

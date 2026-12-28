@@ -88,12 +88,8 @@ func register(ctx context.Context, mux *http.ServeMux, db *sql.DB, transcoder *t
 		if prefix == "/emby" {
 			get("/emby/Videos/{itemID}/{file}", a.stream)
 			if a.transcoder != nil {
-				get("/api/v1/playback/{sessionID}/master.m3u8", a.hlsMaster)
-				get("/api/v1/playback/{sessionID}/{variant}/index.m3u8", a.hlsVariant)
-				get("/api/v1/playback/{sessionID}/{variant}/{segment}", a.hlsSegment)
-				get("/emby/api/v1/playback/{sessionID}/master.m3u8", a.hlsMaster)
-				get("/emby/api/v1/playback/{sessionID}/{variant}/index.m3u8", a.hlsVariant)
-				get("/emby/api/v1/playback/{sessionID}/{variant}/{segment}", a.hlsSegment)
+				get("/api/v1/playback/{sessionID}/{resource...}", a.playbackResource)
+				get("/emby/api/v1/playback/{sessionID}/{resource...}", a.playbackResource)
 			}
 		}
 		post("/Sessions/Playing", a.playing)

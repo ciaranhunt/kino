@@ -3,8 +3,10 @@ package v1
 import (
 	"errors"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strconv"
+	"strings"
 
 	"kino/internal/app"
 	"kino/internal/auth"
@@ -17,6 +19,11 @@ var hlsSegmentName = regexp.MustCompile(`^seg-([0-9]{5})\.ts$`)
 func (a *API) getPlayback(w http.ResponseWriter, r *http.Request) {
 	user, ok := a.requirePlaybackUser(w, r)
 	if !ok {
+		return
+	}
+	options, err := playbackOptionsFromQuery(r.URL.Query())
+	if err != nil {
+		a.transcodeError(w, r, err)
 		return
 	}
 	id := r.PathValue("itemID")
@@ -40,18 +47,35 @@ func (a *API) getPlayback(w http.ResponseWriter, r *http.Request) {
 			"available": false,
 			"variants":  []transcode.Variant{},
 		},
+		"selectedAudio":    nil,
+		"selectedSubtitle": nil,
+		"audioTracks":      []transcode.AudioTrack{},
+		"subtitleTracks":   []transcode.SubtitleTrack{},
+		"subtitles": map[string]any{
+			"available": false,
+			"url":       "",
+			"hlsUrl":    "",
+		},
 	}
 	if a.transcoder == nil || !a.transcoder.Enabled() {
+		if options.AudioTrackID != "" || (options.SubtitleSpecified && !options.SubtitleDisabled) {
+			a.transcodeError(w, r, transcode.ErrInvalidTrack)
+			return
+		}
 		writeJSON(w, http.StatusOK, response)
 		return
 	}
-	session, err := a.transcoder.CreateSession(r.Context(), user.ID, id, stream)
+	session, err := a.transcoder.CreateSessionWithOptions(r.Context(), user.ID, id, stream, options)
 	if err != nil {
+		if errors.Is(err, transcode.ErrInvalidTrack) {
+			a.transcodeError(w, r, err)
+			return
+		}
 		response["reason"] = "transcode_unavailable"
 		writeJSON(w, http.StatusOK, response)
 		return
 	}
-	recommended, reason := transcode.Recommendation(session.Profile)
+	recommended, reason := session.Recommendation()
 	response["recommended"] = recommended
 	response["reason"] = reason
 	response["hls"] = map[string]any{
@@ -59,7 +83,49 @@ func (a *API) getPlayback(w http.ResponseWriter, r *http.Request) {
 		"url":       "/api/v1/playback/" + session.ID + "/master.m3u8",
 		"variants":  session.Variants,
 	}
+	response["selectedAudio"] = nullableString(session.SelectedAudioID)
+	response["selectedSubtitle"] = nullableString(session.SelectedSubtitleID)
+	response["audioTracks"] = session.Profile.AudioTracks
+	response["subtitleTracks"] = session.Profile.SubtitleTracks
+	if session.SelectedSubtitleID != "" {
+		base := "/api/v1/playback/" + session.ID + "/subtitles/" + session.SelectedSubtitleID
+		response["subtitles"] = map[string]any{
+			"available": true,
+			"url":       base + ".vtt",
+			"hlsUrl":    base + "/index.m3u8",
+		}
+	}
 	writeJSON(w, http.StatusOK, response)
+}
+
+func playbackOptionsFromQuery(query url.Values) (transcode.PlaybackOptions, error) {
+	var options transcode.PlaybackOptions
+	if query.Has("audio") {
+		options.AudioTrackID = strings.TrimSpace(query.Get("audio"))
+		if options.AudioTrackID == "" {
+			return transcode.PlaybackOptions{}, transcode.ErrInvalidTrack
+		}
+	}
+	if query.Has("subtitle") {
+		options.SubtitleSpecified = true
+		value := strings.TrimSpace(query.Get("subtitle"))
+		switch {
+		case value == "":
+			return transcode.PlaybackOptions{}, transcode.ErrInvalidTrack
+		case strings.EqualFold(value, "none"):
+			options.SubtitleDisabled = true
+		default:
+			options.SubtitleTrackID = value
+		}
+	}
+	return options, nil
+}
+
+func nullableString(value string) any {
+	if value == "" {
+		return nil
+	}
+	return value
 }
 
 func (a *API) stopPlayback(w http.ResponseWriter, r *http.Request) {
@@ -75,47 +141,73 @@ func (a *API) stopPlayback(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (a *API) hlsMaster(w http.ResponseWriter, r *http.Request) {
+func (a *API) playbackResource(w http.ResponseWriter, r *http.Request) {
 	session, _, ok := a.requirePlaybackSession(w, r)
 	if !ok {
 		return
 	}
-	servePlaylist(w, r, a.transcoder.MasterPlaylist(session))
+	resource := strings.TrimPrefix(r.PathValue("resource"), "/")
+	parts := strings.Split(resource, "/")
+	for _, part := range parts {
+		if part == "" {
+			a.transcodeError(w, r, transcode.ErrNotFound)
+			return
+		}
+	}
+	switch {
+	case len(parts) == 1 && parts[0] == "master.m3u8":
+		servePlaylist(w, r, a.transcoder.MasterPlaylist(session))
+	case len(parts) == 2 && parts[1] == "index.m3u8":
+		playlist, err := a.transcoder.VariantPlaylist(session, parts[0])
+		if err != nil {
+			a.transcodeError(w, r, err)
+			return
+		}
+		servePlaylist(w, r, playlist)
+	case len(parts) == 2 && parts[0] == "subtitles" && strings.HasSuffix(parts[1], ".vtt"):
+		subtitle, err := a.transcoder.SubtitleWebVTT(r.Context(), session, strings.TrimSuffix(parts[1], ".vtt"))
+		if err != nil {
+			a.transcodeError(w, r, err)
+			return
+		}
+		serveWebVTT(w, r, subtitle)
+	case len(parts) == 2:
+		match := hlsSegmentName.FindStringSubmatch(parts[1])
+		if match == nil {
+			a.transcodeError(w, r, transcode.ErrNotFound)
+			return
+		}
+		index, err := strconv.Atoi(match[1])
+		if err != nil {
+			a.transcodeError(w, r, transcode.ErrNotFound)
+			return
+		}
+		segment, err := a.transcoder.Segment(r.Context(), session, parts[0], index)
+		if err != nil {
+			a.transcodeError(w, r, err)
+			return
+		}
+		serveTS(w, r, segment)
+	case len(parts) == 3 && parts[0] == "subtitles" && parts[2] == "index.m3u8":
+		playlist, err := a.transcoder.SubtitlePlaylist(session, parts[1])
+		if err != nil {
+			a.transcodeError(w, r, err)
+			return
+		}
+		servePlaylist(w, r, playlist)
+	case len(parts) == 3 && parts[0] == "subtitles" && parts[2] == "00000.vtt":
+		subtitle, err := a.transcoder.SubtitleSegment(r.Context(), session, parts[1])
+		if err != nil {
+			a.transcodeError(w, r, err)
+			return
+		}
+		serveWebVTT(w, r, subtitle)
+	default:
+		a.transcodeError(w, r, transcode.ErrNotFound)
+	}
 }
 
-func (a *API) hlsVariant(w http.ResponseWriter, r *http.Request) {
-	session, _, ok := a.requirePlaybackSession(w, r)
-	if !ok {
-		return
-	}
-	playlist, err := a.transcoder.VariantPlaylist(session, r.PathValue("variant"))
-	if err != nil {
-		a.transcodeError(w, r, err)
-		return
-	}
-	servePlaylist(w, r, playlist)
-}
-
-func (a *API) hlsSegment(w http.ResponseWriter, r *http.Request) {
-	session, _, ok := a.requirePlaybackSession(w, r)
-	if !ok {
-		return
-	}
-	match := hlsSegmentName.FindStringSubmatch(r.PathValue("segment"))
-	if match == nil {
-		a.transcodeError(w, r, transcode.ErrNotFound)
-		return
-	}
-	index, err := strconv.Atoi(match[1])
-	if err != nil {
-		a.transcodeError(w, r, transcode.ErrNotFound)
-		return
-	}
-	segment, err := a.transcoder.Segment(r.Context(), session, r.PathValue("variant"), index)
-	if err != nil {
-		a.transcodeError(w, r, err)
-		return
-	}
+func serveTS(w http.ResponseWriter, r *http.Request, segment []byte) {
 	w.Header().Set("Content-Type", "video/mp2t")
 	w.Header().Set("Content-Length", strconv.Itoa(len(segment)))
 	w.Header().Set("Cache-Control", "private, no-store")
@@ -193,10 +285,25 @@ func servePlaylist(w http.ResponseWriter, r *http.Request, body []byte) {
 	_, _ = w.Write(body)
 }
 
+func serveWebVTT(w http.ResponseWriter, r *http.Request, body []byte) {
+	w.Header().Set("Content-Type", "text/vtt; charset=utf-8")
+	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if r.Method == http.MethodHead {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(body)
+}
+
 func (a *API) transcodeError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.Is(err, transcode.ErrNotFound):
 		WriteError(w, http.StatusNotFound, "not_found", "playback resource not found", RequestIDFromContext(r.Context()))
+	case errors.Is(err, transcode.ErrInvalidTrack):
+		WriteError(w, http.StatusBadRequest, "invalid_track", "requested playback track is not available", RequestIDFromContext(r.Context()))
 	case errors.Is(err, transcode.ErrBusy):
 		WriteError(w, http.StatusServiceUnavailable, "transcode_busy", "transcoding capacity is temporarily busy", RequestIDFromContext(r.Context()))
 	case errors.Is(err, transcode.ErrDisabled):

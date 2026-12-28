@@ -132,6 +132,16 @@ onMounted(async () => {
       preload="metadata"
       aria-label="媒体播放器"
     ></video>
+    <div class="track-controls" role="group" aria-label="播放轨道">
+      <label class="glass">
+        <span>音轨</span>
+        <select id="audio-track" aria-label="选择音轨" disabled></select>
+      </label>
+      <label class="glass">
+        <span>字幕</span>
+        <select id="subtitle-track" aria-label="选择字幕" disabled></select>
+      </label>
+    </div>
     <p id="message" role="status">正在读取播放信息…</p>
     <button id="restart" disabled><RotateCcw />从头播放</button>
     <span id="save-status" role="status" />

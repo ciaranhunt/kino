@@ -4,9 +4,23 @@
 
 兼容路由同时支持根路径和 `/emby` 前缀，包括服务器发现、账号登录与登出、媒体库视图、条目列表与详情、季与分集、海报、播放信息、原文件流与播放进度。Kino 通过独立适配器调用现有账号、媒体库和播放用例。迁移 0006 添加服务器标识和客户端令牌哈希表。令牌有效期为 30 天，登出后立即作废。客户端发送令牌可使用 `X-Emby-Token`、Emby 授权头或 `api_key`。部署时请使用 HTTPS，避免记录带令牌的查询字符串。
 
-当前范围包括电影与剧集的原文件直放，以及按需换封装、H.264/AAC 转码和多码率 MPEG-TS HLS。`PlaybackInfo` 在转换可用时返回 `SupportsTranscoding` 和 `TranscodingUrl`；根路径、`/emby` 和兼容双前缀均可取主清单、变体清单和分片。直播、插件、Emby 服务端管理、数据导入及完整 Emby API/设备配置文件兼容仍未实现。完整缺口见[功能清单与缺口](emby-feature-gaps.md)。
+当前范围包括电影与剧集的原文件直放，以及按需换封装、H.264/AAC 转码、多音轨选择、文本字幕和多码率 MPEG-TS HLS。`PlaybackInfo` 在转换可用时返回 `SupportsTranscoding` 和 `TranscodingUrl`；根路径、`/emby` 和兼容双前缀均可取主清单、变体清单、字幕清单和分片。直播、插件、Emby 服务端管理、数据导入及完整 Emby API/设备配置文件兼容仍未实现。完整缺口见[功能清单与缺口](emby-feature-gaps.md)。
 
 `PlaybackInfo` 的 `MediaSources[].Path` 和 `DirectStreamUrl` 均为 `/Videos/{id}/stream.{ext}?Static=true`。SenPlayer 会自行拼接服务器基址，返回值不能额外携带 `/emby`。根路径、`/emby` 和旧缓存造成的 `/emby/emby/Videos/…` 均通过相同授权和 Range 处理，不在播放地址中嵌入令牌。转换 URL 使用 `/api/v1/playback/{session}/master.m3u8`，每次取清单和分片都重新检查当前账号、会话归属和媒体库授权。
+
+## 字幕与多音轨
+
+`PlaybackInfo` 的 `MediaSources[].MediaStreams` 包含视频、全部音轨和可转换字幕。每条音轨返回 `Index`、`Codec`、`Language`、`DisplayTitle`、`Channels`、`ChannelLayout` 和 `IsDefault`；字幕还返回 `IsExternal`、`IsTextSubtitleStream` 和 `DeliveryMethod`。`DefaultAudioStreamIndex` 和 `DefaultSubtitleStreamIndex` 与当前会话一致，未选字幕时为 `-1`。
+
+客户端可通过查询参数或 POST JSON 指定 `AudioStreamIndex`、`SubtitleStreamIndex`；`SubtitleStreamIndex=-1` 明确关闭字幕。未知索引返回 400，不回退到其他轨道。非默认音轨、不兼容音频编码或需要字幕转换时，`TranscodingUrl` 指向绑定该选择的 HLS 会话。
+
+Web 与 Emby 的字幕资源路由共享同一转换实现：
+
+- `GET /api/v1/playback/{session}/subtitles/{track}.vtt`
+- `GET /api/v1/playback/{session}/subtitles/{track}/index.m3u8`
+- `GET /api/v1/playback/{session}/subtitles/{track}/00000.vtt`
+
+根路径、`/emby` 和旧 `/emby/emby` 兼容前缀均支持这些路径。选中字幕时，HLS 主清单声明 `TYPE=SUBTITLES` 媒体组和变体 `SUBTITLES` 属性。响应只包含会话内轨道 ID，不暴露外挂字幕的本地文件路径或访问令牌。支持 SubRip、ASS/SSA、WebVTT 和 mov_text；PGS/VobSub 等图像字幕不在本次支持范围。
 
 ## 封面
 
@@ -16,7 +30,7 @@
 
 ## 验收
 
-运行 `go test ./internal/httpapi/emby` 验证协议、访问控制、Range 与 HLS。自动化测试覆盖根路径和 `/emby` 路径、登录与错误密码、用户 ID 隔离、授权库浏览、季与集、搜索提示、海报、播放信息、原片 Range、HLS 分片、进度保存和恢复、授权撤销、登出以及迁移。全量 `go test ./...` 和 `go vet ./...` 也应通过。
+运行 `go test ./internal/httpapi/emby` 验证协议、访问控制、Range、HLS、音轨和字幕。自动化测试覆盖根路径、`/emby` 和旧双前缀、登录与错误密码、用户 ID 隔离、授权库浏览、季与集、搜索提示、海报、PlaybackInfo 轨道选择、原片 Range、HLS 分片、字幕清单与 WebVTT、进度保存和恢复、授权撤销、登出以及迁移。全量 `go test ./...` 和 `go vet ./...` 也应通过。
 
 真机验收时在 SenPlayer 的「Emby」来源中填写 Kino 的地址，分别试根地址与以 `/emby` 结尾的地址；使用 Kino 账号登录，打开电影和剧集，拖动进度条后退出并重新进入确认续播。再用仅授权一个库的观看账号检查库隔离。部署使用 HTTP 时，令牌会以 `api_key` 查询参数发送，禁止在分享的日志、截图或报告中保留查询字符串。
 

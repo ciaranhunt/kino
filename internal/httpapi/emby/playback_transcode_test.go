@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -193,6 +194,229 @@ func TestPlaybackInfoAdvertisesAndServesHLS(t *testing.T) {
 	_ = other
 }
 
+func TestPlaybackInfoAudioSubtitleSelectionAndRoutes(t *testing.T) {
+	for _, tool := range []string{"ffmpeg", "ffprobe"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skip(tool + " is not installed")
+		}
+	}
+	ctx := context.Background()
+	store, err := sqlite.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if err := sqlite.Migrate(ctx, store.DB, migrations.FS); err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	library, err := sqlite.CreateLibrary(ctx, store.DB, "Movies", "movies", root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash, err := auth.HashPassword("test-only-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	user, err := sqlite.CreateUserWithGrants(ctx, store.DB, "tracks-viewer", hash, "viewer", []string{library.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := sqlite.CreateUserWithGrants(ctx, store.DB, "tracks-other", hash, "viewer", []string{library.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mediaPath := filepath.Join(root, "tracked.mkv")
+	generateEmbyTrackedSample(t, mediaPath)
+	if _, err := sqlite.ReplaceCatalog(ctx, store.DB, library.ID, "scan", []scanner.Discovered{{
+		Kind: "movie", Title: "Tracked", RelativePath: "tracked.mkv",
+		ContentType: "video/x-matroska", ModifiedAt: time.Now(),
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	var itemID string
+	if err := store.DB.QueryRow("SELECT id FROM media_items WHERE kind='movie'").Scan(&itemID); err != nil {
+		t.Fatal(err)
+	}
+	manager := transcode.NewManager(transcode.Config{
+		Mode: "software", Hardware: "none", FFmpeg: mustToolPath(t, "ffmpeg"),
+		FFprobe: mustToolPath(t, "ffprobe"), MaxConcurrency: 2,
+		SegmentSeconds: 6, SessionTTL: time.Hour,
+	})
+	mux := http.NewServeMux()
+	if err := RegisterWithTranscoder(ctx, mux, store.DB, manager); err != nil {
+		t.Fatal(err)
+	}
+	sessions, err := auth.NewSessionManager([]byte(strings.Repeat("t", 32)), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux.Handle("/api/", v1.NewRouterWithTranscoder(store.DB, sessions, manager))
+	login := func(name string) string {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, "/emby/Users/AuthenticateByName", strings.NewReader(
+			`{"Username":"`+name+`","Pw":"test-only-password"}`,
+		))
+		res := httptest.NewRecorder()
+		mux.ServeHTTP(res, req)
+		if res.Code != http.StatusOK {
+			t.Fatalf("login %s=%d %s", name, res.Code, res.Body.String())
+		}
+		var result struct{ AccessToken string }
+		if err := json.Unmarshal(res.Body.Bytes(), &result); err != nil {
+			t.Fatal(err)
+		}
+		return result.AccessToken
+	}
+	request := func(method, path, token, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		if token != "" {
+			req.Header.Set("X-Emby-Authorization", `MediaBrowser Client="SenPlayer", Token="`+token+`"`)
+		}
+		res := httptest.NewRecorder()
+		mux.ServeHTTP(res, req)
+		return res
+	}
+	token := login("tracks-viewer")
+	otherToken := login("tracks-other")
+
+	type mediaSource struct {
+		SupportsDirectPlay         bool   `json:"SupportsDirectPlay"`
+		SupportsDirectStream       bool   `json:"SupportsDirectStream"`
+		TranscodingUrl             string `json:"TranscodingUrl"`
+		DefaultAudioStreamIndex    int    `json:"DefaultAudioStreamIndex"`
+		DefaultSubtitleStreamIndex int    `json:"DefaultSubtitleStreamIndex"`
+		MediaStreams               []struct {
+			Index                int    `json:"Index"`
+			Type                 string `json:"Type"`
+			Codec                string `json:"Codec"`
+			Language             string `json:"Language"`
+			IsExternal           bool   `json:"IsExternal"`
+			IsTextSubtitleStream bool   `json:"IsTextSubtitleStream"`
+		} `json:"MediaStreams"`
+	}
+	var lastSubtitleURL, lastSubtitleSegmentURL string
+	cases := []struct {
+		prefix, method, path, body string
+	}{
+		{"", http.MethodPost, "/Items/" + itemID + "/PlaybackInfo",
+			`{"AudioStreamIndex":2,"SubtitleStreamIndex":4}`},
+		{"/emby", http.MethodGet, "/emby/Items/" + itemID + "/PlaybackInfo?AudioStreamIndex=2&SubtitleStreamIndex=4", ""},
+	}
+	for _, tc := range cases {
+		res := request(tc.method, tc.path, token, tc.body)
+		if res.Code != http.StatusOK {
+			t.Fatalf("PlaybackInfo %s=%d %s", tc.path, res.Code, res.Body.String())
+		}
+		var info struct {
+			MediaSources []mediaSource `json:"MediaSources"`
+		}
+		if err := json.Unmarshal(res.Body.Bytes(), &info); err != nil {
+			t.Fatal(err)
+		}
+		if len(info.MediaSources) != 1 {
+			t.Fatalf("sources=%+v", info)
+		}
+		source := info.MediaSources[0]
+		if source.SupportsDirectPlay || source.SupportsDirectStream ||
+			source.DefaultAudioStreamIndex != 2 ||
+			source.DefaultSubtitleStreamIndex != 4 || len(source.MediaStreams) != 5 {
+			t.Fatalf("selected source=%+v", source)
+		}
+		var externalText bool
+		for _, stream := range source.MediaStreams {
+			if stream.Type == "Subtitle" && stream.Index == 4 {
+				externalText = stream.IsExternal && stream.IsTextSubtitleStream &&
+					stream.Codec == "subrip" && stream.Language == "zh"
+			}
+		}
+		if !externalText {
+			t.Fatalf("external subtitle metadata missing: %+v", source.MediaStreams)
+		}
+		masterPath := source.TranscodingUrl
+		if tc.prefix != "" {
+			masterPath = tc.prefix + masterPath
+		}
+		master := request(http.MethodGet, masterPath, token, "")
+		if master.Code != http.StatusOK ||
+			!strings.Contains(master.Body.String(), "#EXT-X-MEDIA:TYPE=SUBTITLES") ||
+			!strings.Contains(master.Body.String(), `SUBTITLES="subs"`) {
+			t.Fatalf("master %s=%d %s", masterPath, master.Code, master.Body.String())
+		}
+		base := strings.TrimSuffix(masterPath, "/master.m3u8")
+		lastSubtitleURL = base + "/subtitles/subtitle-1/index.m3u8"
+		playlist := request(http.MethodGet, lastSubtitleURL, token, "")
+		if playlist.Code != http.StatusOK || !strings.Contains(playlist.Body.String(), "00000.vtt") {
+			t.Fatalf("subtitle playlist=%d %s", playlist.Code, playlist.Body.String())
+		}
+		lastSubtitleSegmentURL = base + "/subtitles/subtitle-1/00000.vtt"
+		segment := request(http.MethodGet, lastSubtitleSegmentURL, token, "")
+		if segment.Code != http.StatusOK ||
+			segment.Header().Get("Content-Type") != "text/vtt; charset=utf-8" ||
+			!strings.Contains(segment.Body.String(), "X-TIMESTAMP-MAP=") ||
+			!strings.Contains(segment.Body.String(), "External subtitle") {
+			t.Fatalf("subtitle segment=%d %v %s", segment.Code, segment.Header(), segment.Body.String())
+		}
+		if tc.prefix == "/emby" {
+			legacy := request(http.MethodGet, "/emby"+masterPath, token, "")
+			if legacy.Code != http.StatusOK {
+				t.Fatalf("double-prefix master=%d %s", legacy.Code, legacy.Body.String())
+			}
+			legacySubtitle := request(http.MethodGet, "/emby"+lastSubtitleURL, token, "")
+			if legacySubtitle.Code != http.StatusOK {
+				t.Fatalf("double-prefix subtitle=%d %s", legacySubtitle.Code, legacySubtitle.Body.String())
+			}
+		}
+	}
+
+	if anonymous := request(http.MethodGet, lastSubtitleSegmentURL, "", ""); anonymous.Code != http.StatusUnauthorized {
+		t.Fatalf("anonymous subtitle=%d", anonymous.Code)
+	}
+	if crossUser := request(http.MethodGet, lastSubtitleSegmentURL, otherToken, ""); crossUser.Code != http.StatusNotFound {
+		t.Fatalf("cross-user subtitle=%d", crossUser.Code)
+	}
+
+	disabledResponse := request(http.MethodPost, "/Items/"+itemID+"/PlaybackInfo", token,
+		`{"SubtitleStreamIndex":-1}`)
+	if disabledResponse.Code != http.StatusOK {
+		t.Fatalf("disabled subtitle=%d %s", disabledResponse.Code, disabledResponse.Body.String())
+	}
+	var disabled struct {
+		MediaSources []mediaSource `json:"MediaSources"`
+	}
+	if err := json.Unmarshal(disabledResponse.Body.Bytes(), &disabled); err != nil {
+		t.Fatal(err)
+	}
+	if len(disabled.MediaSources) != 1 ||
+		disabled.MediaSources[0].DefaultSubtitleStreamIndex != -1 ||
+		!disabled.MediaSources[0].SupportsDirectPlay ||
+		!disabled.MediaSources[0].SupportsDirectStream {
+		t.Fatalf("disabled source=%+v", disabled)
+	}
+	noSubtitleMaster := request(http.MethodGet, disabled.MediaSources[0].TranscodingUrl, token, "")
+	if noSubtitleMaster.Code != http.StatusOK ||
+		strings.Contains(noSubtitleMaster.Body.String(), "#EXT-X-MEDIA:TYPE=SUBTITLES") {
+		t.Fatalf("disabled subtitle master=%d %s", noSubtitleMaster.Code, noSubtitleMaster.Body.String())
+	}
+
+	for _, body := range []string{
+		`{"AudioStreamIndex":99}`,
+		`{"SubtitleStreamIndex":99}`,
+	} {
+		if invalid := request(http.MethodPost, "/Items/"+itemID+"/PlaybackInfo", token, body); invalid.Code != http.StatusBadRequest {
+			t.Fatalf("invalid selection %s=%d %s", body, invalid.Code, invalid.Body.String())
+		}
+	}
+	if _, err := store.DB.Exec("DELETE FROM user_library_grants WHERE user_id=?", user.ID); err != nil {
+		t.Fatal(err)
+	}
+	if revoked := request(http.MethodGet, lastSubtitleSegmentURL, token, ""); revoked.Code != http.StatusNotFound {
+		t.Fatalf("revoked subtitle=%d %s", revoked.Code, revoked.Body.String())
+	}
+	_ = other
+}
+
 func generateEmbyHEVC(t *testing.T, path string) {
 	t.Helper()
 	args := []string{
@@ -204,6 +428,39 @@ func generateEmbyHEVC(t *testing.T, path string) {
 	}
 	if output, err := exec.Command("ffmpeg", args...).CombinedOutput(); err != nil {
 		t.Fatalf("generate HEVC sample: %v: %s", err, output)
+	}
+}
+
+func generateEmbyTrackedSample(t *testing.T, path string) {
+	t.Helper()
+	embeddedPath := filepath.Join(t.TempDir(), "embedded.srt")
+	if err := os.WriteFile(embeddedPath, []byte(
+		"1\n00:00:00,000 --> 00:00:02,500\nEmbedded subtitle\n",
+	), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	externalPath := strings.TrimSuffix(path, filepath.Ext(path)) + ".zh.srt"
+	if err := os.WriteFile(externalPath, []byte(
+		"1\n00:00:00,000 --> 00:00:02,500\nExternal subtitle\n",
+	), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{
+		"-hide_banner", "-loglevel", "error", "-y",
+		"-f", "lavfi", "-i", "testsrc2=size=640x360:rate=24",
+		"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
+		"-f", "lavfi", "-i", "sine=frequency=880:sample_rate=44100",
+		"-i", embeddedPath,
+		"-map", "0:v:0", "-map", "1:a:0", "-map", "2:a:0", "-map", "3:s:0",
+		"-t", "6", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+		"-c:a", "aac", "-b:a", "128k",
+		"-metadata:s:a:0", "language=zho", "-disposition:a:0", "default",
+		"-metadata:s:a:1", "language=eng", "-disposition:a:1", "0",
+		"-c:s", "subrip", "-metadata:s:s:0", "language=eng", "-disposition:s:0", "default",
+		path,
+	}
+	if output, err := exec.Command("ffmpeg", args...).CombinedOutput(); err != nil {
+		t.Fatalf("generate Emby tracked sample: %v: %s", err, output)
 	}
 }
 

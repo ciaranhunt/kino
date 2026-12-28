@@ -60,6 +60,20 @@ func TestVariantsFor(t *testing.T) {
 	}
 }
 
+func TestSelectedAlternativeAudioForcesHLS(t *testing.T) {
+	session := &Session{
+		Profile: SourceProfile{
+			Container: "mkv", VideoCodec: "h264", AudioCodec: "aac",
+			HasVideo: true, HasAudio: true,
+		},
+		DefaultAudioID:  "audio-0",
+		SelectedAudioID: "audio-1",
+	}
+	if recommended, reason := session.Recommendation(); recommended != "hls" || reason != "audio_track" {
+		t.Fatalf("alternative compatible track recommendation=%s/%s", recommended, reason)
+	}
+}
+
 func TestSessionExpiryStopAndConcurrency(t *testing.T) {
 	manager := NewManager(Config{Mode: "disabled", SessionTTL: 20 * time.Millisecond})
 	if _, err := manager.CreateSession(context.Background(), "u", "i", nil); !errors.Is(err, ErrDisabled) {
@@ -232,6 +246,270 @@ func TestRealTranscodeRemuxAndAdaptiveSegments(t *testing.T) {
 	assertCodec(t, silentInfo, "video", "h264", 320, 180)
 	if hasCodec(silentInfo, "audio", "aac") {
 		t.Fatal("silent output unexpectedly has audio")
+	}
+}
+
+func TestMultipleAudioTracksAndTextSubtitles(t *testing.T) {
+	requireFFmpeg(t)
+	root := t.TempDir()
+	manager := NewManager(Config{
+		Mode: "software", Hardware: "none", FFmpeg: mustTool(t, "ffmpeg"),
+		FFprobe: mustTool(t, "ffprobe"), MaxConcurrency: 2,
+		SegmentSeconds: 6, SessionTTL: time.Hour,
+	})
+	embeddedPath := filepath.Join(root, "embedded.srt")
+	if err := os.WriteFile(embeddedPath, []byte(
+		"1\n00:00:00,000 --> 00:00:02,500\nEmbedded subtitle\n",
+	), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	externalPath := filepath.Join(root, "Sample.ZH.srt")
+	if err := os.WriteFile(externalPath, []byte(
+		"1\n00:00:00,000 --> 00:00:02,500\nExternal subtitle\n",
+	), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(externalPath, filepath.Join(root, "Sample.link.srt")); err != nil {
+		t.Fatal(err)
+	}
+	mediaPath := filepath.Join(root, "Sample.mkv")
+	runFFmpeg(t,
+		"-f", "lavfi", "-i", "testsrc2=size=640x360:rate=24",
+		"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
+		"-f", "lavfi", "-i", "sine=frequency=880:sample_rate=44100",
+		"-i", embeddedPath,
+		"-map", "0:v:0", "-map", "1:a:0", "-map", "2:a:0", "-map", "3:s:0",
+		"-t", "6", "-c:v", "libx264", "-preset", "ultrafast",
+		"-g", "144", "-keyint_min", "144", "-sc_threshold", "0", "-pix_fmt", "yuv420p",
+		"-c:a:0", "aac", "-b:a:0", "128k", "-c:a:1", "ac3", "-b:a:1", "128k",
+		"-metadata:s:a:0", "language=zho", "-disposition:a:0", "default",
+		"-metadata:s:a:1", "language=eng", "-disposition:a:1", "0",
+		"-c:s", "subrip", "-metadata:s:s:0", "language=eng", "-disposition:s:0", "default",
+		mediaPath,
+	)
+	stream := openTestStream(t, root, filepath.Base(mediaPath))
+	defer stream.File.Close()
+
+	defaultSession, err := manager.CreateSession(context.Background(), "user", "item", stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(defaultSession.Profile.AudioTracks) != 2 ||
+		len(defaultSession.Profile.SubtitleTracks) != 2 {
+		t.Fatalf("tracks: audio=%+v subtitles=%+v",
+			defaultSession.Profile.AudioTracks, defaultSession.Profile.SubtitleTracks)
+	}
+	if defaultSession.SelectedAudioID != "audio-0" ||
+		defaultSession.SelectedSubtitleID != "subtitle-0" {
+		t.Fatalf("default selection audio=%q subtitle=%q",
+			defaultSession.SelectedAudioID, defaultSession.SelectedSubtitleID)
+	}
+	if defaultSession.Profile.AudioTracks[1].Language != "eng" ||
+		defaultSession.Profile.AudioTracks[1].Codec != "ac3" ||
+		!defaultSession.Profile.SubtitleTracks[0].IsDefault ||
+		defaultSession.Profile.SubtitleTracks[0].Kind != "embedded" ||
+		!defaultSession.Profile.SubtitleTracks[1].IsExternal ||
+		defaultSession.Profile.SubtitleTracks[1].Kind != "external" ||
+		defaultSession.Profile.SubtitleTracks[1].Language != "zh" {
+		t.Fatalf("unexpected track metadata: %+v %+v",
+			defaultSession.Profile.AudioTracks, defaultSession.Profile.SubtitleTracks)
+	}
+	if recommended, reason := defaultSession.Recommendation(); recommended != "direct" || reason != "client_compatible" {
+		t.Fatalf("default recommendation=%s/%s", recommended, reason)
+	}
+
+	externalID := defaultSession.Profile.SubtitleTracks[1].ID
+	selected, err := manager.CreateSessionWithOptions(context.Background(), "user", "item", stream, PlaybackOptions{
+		AudioTrackID: "audio-1", SubtitleTrackID: externalID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if recommended, reason := selected.Recommendation(); recommended != "hls" || reason != "audio_codec" {
+		t.Fatalf("selected recommendation=%s/%s", recommended, reason)
+	}
+	if selected.Variants[0].AudioCopy {
+		t.Fatalf("selected AC-3 audio should be transcoded: %+v", selected.Variants[0])
+	}
+	segment, err := manager.Segment(context.Background(), selected, selected.Variants[0].ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	segmentInfo := probeSegment(t, segment)
+	assertCodec(t, segmentInfo, "video", "h264", 640, 360)
+	assertCodec(t, segmentInfo, "audio", "aac", 0, 0)
+	if rate := audioSampleRate(t, segmentInfo); rate != "44100" {
+		t.Fatalf("selected audio sample rate=%q want 44100; streams=%+v", rate, segmentInfo.Streams)
+	}
+
+	master := string(manager.MasterPlaylist(selected))
+	for _, expected := range []string{
+		`#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs"`,
+		`SUBTITLES="subs"`,
+		`URI="subtitles/` + externalID + `/index.m3u8"`,
+	} {
+		if !strings.Contains(master, expected) {
+			t.Fatalf("master missing %q: %s", expected, master)
+		}
+	}
+	playlist, err := manager.SubtitlePlaylist(selected, externalID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(playlist), "#EXT-X-PLAYLIST-TYPE:VOD") ||
+		!strings.Contains(string(playlist), "00000.vtt") {
+		t.Fatalf("subtitle playlist: %s", playlist)
+	}
+	externalVTT, err := manager.SubtitleWebVTT(context.Background(), selected, externalID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !validWebVTT(externalVTT) || !strings.Contains(string(externalVTT), "External subtitle") {
+		t.Fatalf("external WebVTT: %s", externalVTT)
+	}
+	embeddedVTT, err := manager.SubtitleWebVTT(context.Background(), selected, "subtitle-0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !validWebVTT(embeddedVTT) || !strings.Contains(string(embeddedVTT), "Embedded subtitle") {
+		t.Fatalf("embedded WebVTT: %s", embeddedVTT)
+	}
+	subtitleSegment, err := manager.SubtitleSegment(context.Background(), selected, externalID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !validWebVTT(subtitleSegment) ||
+		!strings.Contains(string(subtitleSegment), "X-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:0") {
+		t.Fatalf("HLS subtitle segment: %s", subtitleSegment)
+	}
+
+	for _, invalid := range []PlaybackOptions{
+		{AudioTrackID: "audio-9"},
+		{SubtitleTrackID: "subtitle-9"},
+		{AudioStreamIndex: intPointer(99)},
+		{SubtitleStreamIndex: intPointer(99)},
+	} {
+		if _, err := manager.CreateSessionWithOptions(context.Background(), "user", "item", stream, invalid); !errors.Is(err, ErrInvalidTrack) {
+			t.Fatalf("invalid options %+v err=%v", invalid, err)
+		}
+	}
+}
+
+func TestTextSubtitleFormatsConvertAndImageCodecsAreExcluded(t *testing.T) {
+	requireFFmpeg(t)
+	root := t.TempDir()
+	manager := NewManager(Config{
+		Mode: "software", Hardware: "none", FFmpeg: mustTool(t, "ffmpeg"),
+		FFprobe: mustTool(t, "ffprobe"), MaxConcurrency: 2,
+		SegmentSeconds: 6, SessionTTL: time.Hour,
+	})
+	mediaPath := filepath.Join(root, "Formats.mkv")
+	runFFmpeg(t,
+		"-f", "lavfi", "-i", "testsrc2=size=320x180:rate=24",
+		"-f", "lavfi", "-i", "sine=sample_rate=48000",
+		"-t", "3", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+		"-c:a", "aac", mediaPath,
+	)
+	ass := `[Script Info]
+ScriptType: v4.00+
+PlayResX: 640
+PlayResY: 360
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Default,Arial,20,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,2,0,2,10,10,10,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:00.00,0:00:02.50,Default,,0,0,0,,ASS subtitle
+`
+	ssa := `[Script Info]
+ScriptType: v4.00
+PlayResX: 640
+PlayResY: 360
+
+[V4 Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, TertiaryColour, BackColour, Bold, Italic, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, AlphaLevel, Encoding
+Style: Default,Arial,20,16777215,255,0,0,0,0,1,2,0,2,10,10,10,0,1
+
+[Events]
+Format: Marked, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: Marked=0,0:00:00.00,0:00:02.50,Default,,0,0,0,,SSA subtitle
+`
+	vtt := "WEBVTT\n\n00:00:00.000 --> 00:00:02.500\nWebVTT subtitle\n"
+	for name, content := range map[string]string{
+		"Formats.en.ass":  ass,
+		"Formats.fr.ssa":  ssa,
+		"Formats.ja.vtt":  vtt,
+		"Formats.zho.srt": "1\n00:00:00,000 --> 00:00:02,500\nSRT subtitle\n",
+	} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stream := openTestStream(t, root, filepath.Base(mediaPath))
+	defer stream.File.Close()
+	session, err := manager.CreateSession(context.Background(), "user", "formats", stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(session.Profile.SubtitleTracks) != 4 {
+		t.Fatalf("subtitle tracks: %+v", session.Profile.SubtitleTracks)
+	}
+	seenCodecs := make(map[string]bool)
+	for _, track := range session.Profile.SubtitleTracks {
+		seenCodecs[track.Codec] = true
+		converted, err := manager.SubtitleWebVTT(context.Background(), session, track.ID)
+		if err != nil {
+			t.Fatalf("convert %s (%s): %v", track.ID, track.Codec, err)
+		}
+		if !validWebVTT(converted) || !strings.Contains(string(converted), "subtitle") {
+			t.Fatalf("converted %s: %s", track.Codec, converted)
+		}
+	}
+	for _, codec := range []string{"subrip", "ass", "ssa", "webvtt"} {
+		if !seenCodecs[codec] {
+			t.Fatalf("missing convertible codec %s in %+v", codec, session.Profile.SubtitleTracks)
+		}
+	}
+	for _, imageCodec := range []string{"hdmv_pgs_subtitle", "dvd_subtitle", "dvb_subtitle"} {
+		if convertibleSubtitleCodecs[imageCodec] {
+			t.Fatalf("image subtitle codec %s must be excluded", imageCodec)
+		}
+	}
+
+	embeddedSRT := filepath.Join(root, "mov-text.srt")
+	if err := os.WriteFile(embeddedSRT, []byte(
+		"1\n00:00:00,000 --> 00:00:02,500\nEmbedded mov_text subtitle\n",
+	), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	movTextPath := filepath.Join(root, "Embedded.mp4")
+	runFFmpeg(t,
+		"-f", "lavfi", "-i", "testsrc2=size=320x180:rate=24",
+		"-f", "lavfi", "-i", "sine=sample_rate=48000",
+		"-i", embeddedSRT,
+		"-map", "0:v:0", "-map", "1:a:0", "-map", "2:s:0",
+		"-t", "3", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+		"-c:a", "aac", "-c:s", "mov_text", movTextPath,
+	)
+	movTextStream := openTestStream(t, root, filepath.Base(movTextPath))
+	defer movTextStream.File.Close()
+	movTextSession, err := manager.CreateSession(context.Background(), "user", "mov-text", movTextStream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(movTextSession.Profile.SubtitleTracks) != 1 ||
+		movTextSession.Profile.SubtitleTracks[0].Codec != "mov_text" ||
+		movTextSession.Profile.SubtitleTracks[0].IsExternal {
+		t.Fatalf("mov_text tracks: %+v", movTextSession.Profile.SubtitleTracks)
+	}
+	converted, err := manager.SubtitleWebVTT(context.Background(), movTextSession, "subtitle-0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(converted), "Embedded mov_text subtitle") {
+		t.Fatalf("mov_text WebVTT: %s", converted)
 	}
 }
 
@@ -433,10 +711,11 @@ type segmentInfo struct {
 		Duration string `json:"duration"`
 	} `json:"format"`
 	Streams []struct {
-		CodecType string `json:"codec_type"`
-		CodecName string `json:"codec_name"`
-		Width     int    `json:"width"`
-		Height    int    `json:"height"`
+		CodecType  string `json:"codec_type"`
+		CodecName  string `json:"codec_name"`
+		Width      int    `json:"width"`
+		Height     int    `json:"height"`
+		SampleRate string `json:"sample_rate"`
 	} `json:"streams"`
 }
 
@@ -477,4 +756,19 @@ func hasCodec(info segmentInfo, kind, codec string) bool {
 		}
 	}
 	return false
+}
+
+func audioSampleRate(t *testing.T, info segmentInfo) string {
+	t.Helper()
+	for _, stream := range info.Streams {
+		if stream.CodecType == "audio" {
+			return stream.SampleRate
+		}
+	}
+	t.Fatalf("missing audio stream in %+v", info)
+	return ""
+}
+
+func intPointer(value int) *int {
+	return &value
 }
