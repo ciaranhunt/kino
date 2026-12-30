@@ -58,6 +58,7 @@ func (a API) playbackInfo(w http.ResponseWriter, r *http.Request, user sqlite.Us
 		"DefaultAudioStreamIndex": -1, "DefaultSubtitleStreamIndex": -1,
 	}
 	if a.transcoder != nil && a.transcoder.Enabled() {
+		options.SkipKeyframeScan = true
 		playbackSession, createErr := a.transcoder.CreateSessionWithOptions(r.Context(), user.ID, id, stream, options)
 		if createErr != nil {
 			if errors.Is(createErr, transcode.ErrInvalidTrack) {
@@ -78,6 +79,7 @@ func (a API) playbackInfo(w http.ResponseWriter, r *http.Request, user sqlite.Us
 			source["TranscodingSubProtocol"] = "hls"
 			source["TranscodingUrl"] = "/api/v1/playback/" + playbackSession.ID + "/master.m3u8"
 			source["TranscodeReasons"] = []string{reason}
+			source["RunTimeTicks"] = toTicks(playbackSession.Profile.DurationMs)
 			source["MediaStreams"] = embyMediaStreams(playbackSession)
 			if playbackSession.SelectedAudioID != "" {
 				if track, ok := selectedAudioTrack(playbackSession); ok {

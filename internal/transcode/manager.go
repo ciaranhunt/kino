@@ -164,6 +164,7 @@ type SubtitleTrack struct {
 }
 
 type PlaybackOptions struct {
+	SkipKeyframeScan    bool
 	AudioTrackID        string
 	AudioStreamIndex    *int
 	SubtitleTrackID     string
@@ -245,7 +246,7 @@ func (m *Manager) CreateSessionWithOptions(ctx context.Context, userID, itemID s
 		}
 		return nil, err
 	}
-	if strings.EqualFold(profile.VideoCodec, "h264") {
+	if !options.SkipKeyframeScan && strings.EqualFold(profile.VideoCodec, "h264") {
 		profile.CopySegments = m.keyframesAligned(ctx, stream.Root, stream.Relative, profile.DurationMs)
 	}
 	audio, selectedAudioID, defaultAudioID, err := selectAudioTrack(profile.AudioTracks, options)

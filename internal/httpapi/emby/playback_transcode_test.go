@@ -3,6 +3,7 @@ package emby
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -228,6 +229,12 @@ func TestPlaybackInfoAudioSubtitleSelectionAndRoutes(t *testing.T) {
 	}
 	mediaPath := filepath.Join(root, "tracked.mkv")
 	generateEmbyTrackedSample(t, mediaPath)
+	probeLog := filepath.Join(t.TempDir(), "probe.log")
+	probe := filepath.Join(t.TempDir(), "ffprobe")
+	script := fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n' \"$*\" >> %q\nexec %q \"$@\"\n", probeLog, mustToolPath(t, "ffprobe"))
+	if err := os.WriteFile(probe, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := sqlite.ReplaceCatalog(ctx, store.DB, library.ID, "scan", []scanner.Discovered{{
 		Kind: "movie", Title: "Tracked", RelativePath: "tracked.mkv",
 		ContentType: "video/x-matroska", ModifiedAt: time.Now(),
@@ -240,8 +247,8 @@ func TestPlaybackInfoAudioSubtitleSelectionAndRoutes(t *testing.T) {
 	}
 	manager := transcode.NewManager(transcode.Config{
 		Mode: "software", Hardware: "none", FFmpeg: mustToolPath(t, "ffmpeg"),
-		FFprobe: mustToolPath(t, "ffprobe"), MaxConcurrency: 2,
-		SegmentSeconds: 6, SessionTTL: time.Hour,
+		FFprobe: probe, MaxConcurrency: 2,
+		SegmentSeconds: 4, SessionTTL: time.Hour,
 	})
 	mux := http.NewServeMux()
 	if err := RegisterWithTranscoder(ctx, mux, store.DB, manager); err != nil {
@@ -282,6 +289,7 @@ func TestPlaybackInfoAudioSubtitleSelectionAndRoutes(t *testing.T) {
 	otherToken := login("tracks-other")
 
 	type mediaSource struct {
+		RunTimeTicks               int64
 		SupportsDirectPlay         bool   `json:"SupportsDirectPlay"`
 		SupportsDirectStream       bool   `json:"SupportsDirectStream"`
 		TranscodingUrl             string `json:"TranscodingUrl"`
@@ -319,6 +327,16 @@ func TestPlaybackInfoAudioSubtitleSelectionAndRoutes(t *testing.T) {
 			t.Fatalf("sources=%+v", info)
 		}
 		source := info.MediaSources[0]
+		sessionID := strings.TrimSuffix(strings.TrimPrefix(source.TranscodingUrl, "/api/v1/playback/"), "/master.m3u8")
+		session, ok := manager.Lookup(sessionID)
+		if !ok || source.RunTimeTicks <= 0 || source.RunTimeTicks != session.Profile.DurationMs*10000 {
+			t.Fatalf("invalid media source duration: %d", source.RunTimeTicks)
+		}
+		for _, variant := range session.Variants {
+			if variant.VideoCopy {
+				t.Fatal("unchecked keyframes must disable video copy")
+			}
+		}
 		if source.SupportsDirectPlay || source.SupportsDirectStream ||
 			source.DefaultAudioStreamIndex != 2 ||
 			source.DefaultSubtitleStreamIndex != 4 || len(source.MediaStreams) != 5 {
@@ -398,6 +416,13 @@ func TestPlaybackInfoAudioSubtitleSelectionAndRoutes(t *testing.T) {
 	if noSubtitleMaster.Code != http.StatusOK ||
 		strings.Contains(noSubtitleMaster.Body.String(), "#EXT-X-MEDIA:TYPE=SUBTITLES") {
 		t.Fatalf("disabled subtitle master=%d %s", noSubtitleMaster.Code, noSubtitleMaster.Body.String())
+	}
+	probes, err := os.ReadFile(probeLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calls := strings.Count(string(probes), "\n"); calls != len(cases)+1 || strings.Contains(string(probes), "-skip_frame") {
+		t.Fatalf("expected one metadata probe per PlaybackInfo, got %d calls: %s", calls, probes)
 	}
 
 	for _, body := range []string{
