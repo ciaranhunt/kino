@@ -3,6 +3,7 @@ package media
 import (
 	"encoding/json"
 	"fmt"
+	"hash/fnv"
 	"image"
 	_ "image/jpeg"
 	_ "image/png"
@@ -10,6 +11,9 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+
+	"kino/internal/autosync"
+	"kino/internal/config"
 )
 
 var posterID = regexp.MustCompile(`^k_[a-z2-7]{26}$`)
@@ -22,8 +26,30 @@ func CachedBackdrop(kind, id string) (string, string, bool) {
 	return cachedFile(kind, id, ".backdrop")
 }
 
+func cacheRoot() string {
+	fallback := os.Getenv("KINO_POSTER_CACHE")
+	if dir := config.SyncDir(); dir != "" {
+		return autosync.Current(dir, fallback)
+	}
+	return fallback
+}
+
+// CacheVersion identifies the published directory without exposing its path.
+func CacheVersion() string {
+	if config.SyncDir() == "" {
+		return ""
+	}
+	return rootVersion(cacheRoot())
+}
+
+func rootVersion(root string) string {
+	h := fnv.New64a()
+	_, _ = h.Write([]byte(root))
+	return fmt.Sprintf("%x", h.Sum64())
+}
+
 func ArtworkRevision(id string, backdrop bool) string {
-	root := os.Getenv("KINO_POSTER_CACHE")
+	root := cacheRoot()
 	if root == "" || !posterID.MatchString(id) {
 		return ""
 	}
@@ -35,11 +61,15 @@ func ArtworkRevision(id string, backdrop bool) string {
 	if err != nil || !info.Mode().IsRegular() {
 		return ""
 	}
-	return fmt.Sprintf("-%x-%x", info.ModTime().UnixNano(), info.Size())
+	return "-" + artworkVersion(root, info)
+}
+
+func artworkVersion(root string, info os.FileInfo) string {
+	return fmt.Sprintf("%s-%x-%x", rootVersion(root), info.ModTime().UnixNano(), info.Size())
 }
 
 func cachedFile(kind, id, suffix string) (string, string, bool) {
-	root := os.Getenv("KINO_POSTER_CACHE")
+	root := cacheRoot()
 	if root == "" || (kind != "movie" && kind != "series" && kind != "episode" && kind != "library-movies" && kind != "library-series") || !posterID.MatchString(id) {
 		return "", "", false
 	}
@@ -104,5 +134,5 @@ func OpenArtwork(root, relative string) (*os.File, string, string, error) {
 	if _, err = file.Seek(0, 0); err != nil {
 		return fail(err)
 	}
-	return file, "image/" + format, fmt.Sprintf("W/%q", fmt.Sprintf("%x-%x", info.ModTime().UnixNano(), info.Size())), nil
+	return file, "image/" + format, fmt.Sprintf("W/%q", artworkVersion(root, info)), nil
 }

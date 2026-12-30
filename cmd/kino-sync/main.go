@@ -46,7 +46,11 @@ func (record metadata) reusable(previous, id string) bool {
 	return json.NewDecoder(file).Decode(&old) == nil && old.Source == record.Source && old.Provider == record.Provider && old.ID == record.ID && old.Title == record.Title && old.Year == record.Year && old.Kind == record.Kind && old.IDs["tmdb"] == record.IDs["tmdb"]
 }
 
-type options struct{ database, stage, views, overrides, previous, apply string }
+type options struct {
+	database, stage, views, overrides, previous, apply string
+	images                                             *artwork
+	refresh                                            bool
+}
 
 func main() {
 	var config options
@@ -56,10 +60,23 @@ func main() {
 	flag.StringVar(&config.overrides, "overrides", "", "private JSON locks by Kino ID")
 	flag.StringVar(&config.previous, "previous", "", "reuse validated artwork for identical matches on the same index")
 	flag.StringVar(&config.apply, "apply", "", "publish to a NEW versioned cache directory after staging")
+	auto := flag.Bool("auto", false, "sync at startup and on schedule or request using KINO_SYNC_DIR and KINO_POSTER_CACHE")
+	watch := flag.String("watch", "", "sync directory for startup, scheduled and manual requests")
+	interval := flag.String("interval", os.Getenv("KINO_SYNC_INTERVAL"), "auto sync interval (default 24h)")
 	flag.Parse()
-	api, err := newClient(os.Getenv("MOVIEPILOT_URL"), os.Getenv("MOVIEPILOT_TOKEN"))
-	if err == nil {
-		err = api.run(config)
+	var err error
+	if *auto && *watch != "" {
+		err = errors.New("choose only one of -auto and -watch")
+	} else if *auto {
+		err = runAuto(config, *interval)
+	} else if *watch != "" {
+		err = runWatch(config, *watch, *interval)
+	} else {
+		api, clientErr := newClient(os.Getenv("MOVIEPILOT_URL"), os.Getenv("MOVIEPILOT_TOKEN"))
+		err = clientErr
+		if err == nil {
+			err = api.run(config)
+		}
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "kino-sync:", err)
@@ -146,19 +163,22 @@ func (api *client) run(config options) error {
 	for _, row := range items {
 		index[row.ID] = row
 	}
+	var lockData []byte
 	if config.overrides != "" {
-		stat, err := os.Lstat(config.overrides)
-		if err != nil || !stat.Mode().IsRegular() || stat.Mode().Perm()&0077 != 0 {
-			return errors.New("overrides must be private regular file")
-		}
-		data, err := os.ReadFile(config.overrides)
-		if err != nil || json.Unmarshal(data, &locks) != nil || locks == nil {
+		lockData, err = readOverrides(config.overrides)
+		if err != nil || json.Unmarshal(lockData, &locks) != nil || locks == nil {
 			return errors.New("invalid overrides")
 		}
 		for id := range locks {
 			if index[id] == nil {
 				return errors.New("unknown override")
 			}
+		}
+	}
+	if config.images != nil {
+		config.images, err = checkPrevious(config.previous, locks)
+		if err != nil {
+			return err
 		}
 	}
 	stage, err := filepath.Abs(config.stage)
@@ -206,11 +226,11 @@ func (api *client) run(config options) error {
 		if err = os.WriteFile(filepath.Join(stage, row.ID+".json"), data, 0600); err != nil {
 			return err
 		}
-		if err = api.saveImage(stage, row.previous, row.ID+".poster", match.Poster); err != nil {
+		if err = api.saveImage(stage, config.artworkSource(row.previous, row.ID+".poster", match.Poster), row.ID+".poster", match.Poster); err != nil {
 			return fmt.Errorf("%s poster: %w", row.ID, err)
 		}
 		if match.Backdrop != "" || exists(row.previous, row.ID+".backdrop") {
-			if err = api.saveImage(stage, row.previous, row.ID+".backdrop", match.Backdrop); err != nil {
+			if err = api.saveImage(stage, config.artworkSource(row.previous, row.ID+".backdrop", match.Backdrop), row.ID+".backdrop", match.Backdrop); err != nil {
 				return fmt.Errorf("%s backdrop: %w", row.ID, err)
 			}
 		}
@@ -238,8 +258,14 @@ func (api *client) run(config options) error {
 		}
 	}
 	fmt.Printf("matched=%d libraries=%d %v\n", len(items), len(libraries), counts)
-	if err := api.episodes(db, index, stage); err != nil {
+	if err := api.episodes(db, index, stage, config); err != nil {
 		return err
+	}
+	if config.images != nil {
+		if err := config.images.validate(stage, items, libraries); err != nil {
+			return err
+		}
+		return checkInputs(db, items, config.overrides, lockData)
 	}
 	if config.apply != "" {
 		return publish(stage, config.apply)
@@ -256,7 +282,7 @@ func exists(root, name string) bool {
 	return err == nil && stat.Mode().IsRegular()
 }
 
-func (api *client) episodes(db *sql.DB, index map[string]*entry, stage string) error {
+func (api *client) episodes(db *sql.DB, index map[string]*entry, stage string, config options) error {
 	rows, err := db.Query(`SELECT e.id,p.parent_id,p.season_number,e.episode_number FROM media_items e JOIN media_items p ON p.id=e.parent_id AND p.library_id=e.library_id JOIN media_items g ON g.id=p.parent_id AND g.library_id=e.library_id WHERE e.kind='episode' AND p.kind='season' AND g.kind='series' AND e.season_number=p.season_number AND e.episode_number IS NOT NULL`)
 	if err != nil {
 		return err
@@ -319,7 +345,7 @@ func (api *client) episodes(db *sql.DB, index map[string]*entry, stage string) e
 	}
 	var cached atomic.Int64
 	err = parallel(8, tasks, func(part episode) error {
-		if err := api.saveImage(stage, part.previous, part.id+".poster", part.address); err != nil {
+		if err := api.saveImage(stage, config.artworkSource(part.previous, part.id+".poster", part.address), part.id+".poster", part.address); err != nil {
 			return fmt.Errorf("%s still: %w", part.id, err)
 		}
 		cached.Add(1)

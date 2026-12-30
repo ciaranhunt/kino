@@ -65,6 +65,7 @@ func run() error {
 		"mode", transcodeConfig.Mode,
 		"hardware", transcodeConfig.Hardware,
 	)
+	slog.Info("metadata sync configured", "enabled", config.SyncDir() != "")
 	api := v1.NewRouterWithTranscoder(store.DB, sessions, transcoder)
 	root := http.NewServeMux()
 	if err := emby.RegisterWithTranscoder(context.Background(), root, store.DB, transcoder); err != nil {

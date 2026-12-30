@@ -201,6 +201,40 @@ func TestClientWorkflow(t *testing.T) {
 	if missing.ImageTags["Primary"] == "" || missing.ImagePrimaryUrl == "" {
 		t.Fatal("missing inherited artwork metadata")
 	}
+	// Publication replaces the entire directory, even when image timestamps and sizes are preserved.
+	show = one(base+"/Items?ParentId="+view.ID, "Series")
+	oldBackdrop := request("GET", item+"/Images/Thumb", "", 200).Header().Get("ETag")
+	syncDir := t.TempDir()
+	t.Setenv("KINO_SYNC_DIR", syncDir)
+	const version = "v-0123456789abcdef0123456789abcdef"
+	published := filepath.Join(syncDir, version)
+	check(os.Mkdir(published, 0700))
+	for _, name := range []string{library.ID + ".poster", movies.ID + ".poster", show.ID + ".poster", show.ID + ".backdrop"} {
+		original := filepath.Join(cache, name)
+		data, err := os.ReadFile(original)
+		check(err)
+		info, err := os.Stat(original)
+		check(err)
+		copyPath := filepath.Join(published, name)
+		check(os.WriteFile(copyPath, data, 0600))
+		check(os.Chtimes(copyPath, info.ModTime(), info.ModTime()))
+	}
+	check(os.WriteFile(filepath.Join(syncDir, "status.json"), []byte(`{"state":"success","version":"`+version+`"}`), 0600))
+	cache = published
+	updated := one(base+"/Items?ParentId="+view.ID, "Series")
+	if updated.ImageTags["Primary"] == show.ImageTags["Primary"] || updated.BackdropImageTags[0] == show.BackdropImageTags[0] {
+		t.Fatal("publication retained old series image tags")
+	}
+	if one("/Shows/"+show.ID+"/Episodes", "Episode").ImageTags["Thumb"] == missing.ImageTags["Thumb"] || request("GET", item+"/Images/Thumb", "", 200).Header().Get("ETag") == oldBackdrop {
+		t.Fatal("publication retained old inherited episode artwork")
+	}
+	var updatedFolders itemPage
+	check(json.Unmarshal(request("GET", base+"/Views", "", 200).Body.Bytes(), &updatedFolders))
+	for _, folder := range updatedFolders.Items {
+		if folder.ID == view.ID && folder.ImageTags["Primary"] == view.ImageTags["Primary"] {
+			t.Fatal("publication retained old library image tag")
+		}
+	}
 	check(os.WriteFile(filepath.Join(cache, episode.ID+".poster"), background.Bytes(), 0600))
 	if one("/Shows/"+show.ID+"/Episodes", "Episode").ImageTags["Primary"] == missing.ImageTags["Primary"] {
 		t.Fatal("episode still did not refresh tag")

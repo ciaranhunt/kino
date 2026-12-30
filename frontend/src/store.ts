@@ -35,6 +35,7 @@ export interface Page {
 export const [route, id, action] = location.pathname.split("/").slice(1);
 export const me = ref<User>(),
   libraries = ref<Library[]>([]),
+  artworkVersion = ref(""),
   error = ref("");
 export function report(e: unknown) {
   error.value = e instanceof Error ? e.message : "操作失败";
@@ -62,7 +63,7 @@ export async function api<T = void>(
     throw Error(
       r.status === 401
         ? "用户名或密码错误"
-        : r.status === 409
+        : r.status === 409 && path !== "sync"
           ? "操作冲突，请刷新后重试"
           : (await r.json().catch(() => null))?.message ||
             "请求失败，请稍后重试",
@@ -71,9 +72,17 @@ export async function api<T = void>(
   return r.status === 204 ? (undefined as T) : r.json();
 }
 export async function refresh() {
-  libraries.value = (await api<{ items: Library[] }>("libraries")).items;
+  const result = await api<{ items: Library[]; artworkVersion?: string }>(
+    "libraries",
+  );
+  libraries.value = result.items;
+  artworkVersion.value = result.artworkVersion || "";
 }
-export const art = (i: Item) => "/api/v1/items/" + i.id + "/artwork";
+export const art = (i: Item) =>
+  "/api/v1/items/" +
+  i.id +
+  "/artwork" +
+  (artworkVersion.value ? "?v=" + artworkVersion.value : "");
 export const label = (i: Item) =>
   ({
     movie: "电影",

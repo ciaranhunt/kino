@@ -18,6 +18,10 @@ type Config struct {
 	SecureCookies bool
 }
 
+func SyncDir() string {
+	return strings.TrimSpace(os.Getenv("KINO_SYNC_DIR"))
+}
+
 func Load() (Config, error) {
 	listenAddr := envOr("KINO_LISTEN_ADDR", "127.0.0.1:8090")
 	databasePath := envOr("KINO_DATABASE", "./data/kino.sqlite")

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"kino/internal/app"
 	"kino/internal/auth"
+	"kino/internal/media"
 	"kino/internal/store/sqlite"
 	"net/http"
 	"strings"
@@ -30,6 +31,8 @@ func (a *API) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/session", a.login)
 	mux.HandleFunc("DELETE /api/v1/session", a.logout)
 	mux.HandleFunc("GET /api/v1/me", a.me)
+	mux.HandleFunc("GET /api/v1/sync", a.syncStatus)
+	mux.HandleFunc("POST /api/v1/sync", a.requestSync)
 	mux.HandleFunc("GET /api/v1/continue-watching", a.continueWatching)
 	mux.HandleFunc("GET /api/v1/libraries", a.listLibraries)
 	mux.HandleFunc("POST /api/v1/libraries", a.createLibrary)
@@ -199,7 +202,11 @@ func (a *API) listLibraries(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, 500, "storage_error", "could not list libraries", RequestIDFromContext(r.Context()))
 		return
 	}
-	writeJSON(w, 200, map[string]any{"items": librariesJSON(items, user.Role)})
+	response := map[string]any{"items": librariesJSON(items, user.Role)}
+	if version := media.CacheVersion(); version != "" {
+		response["artworkVersion"] = version
+	}
+	writeJSON(w, 200, response)
 }
 func (a *API) createLibrary(w http.ResponseWriter, r *http.Request) {
 	user, ok := a.requireUser(w, r)

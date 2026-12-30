@@ -1,9 +1,15 @@
 <script setup lang="ts">
-import { ref } from "vue";
+import { ref, watch } from "vue";
 import { Play } from "lucide-vue-next";
 import { type Item, art, label, clock } from "./store";
 const { item } = defineProps<{ item: Item }>();
 const failed = ref(false);
+watch(
+  () => art(item),
+  () => {
+    failed.value = false;
+  },
+);
 </script>
 <template>
   <a

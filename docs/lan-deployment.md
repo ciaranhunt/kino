@@ -41,6 +41,20 @@ docker compose -f compose.yaml -f compose.hw.yaml up -d --build
 
 `deploy/kino.service.example` 是 systemd 示例，复制后替换所有 `@...@` 占位符并设置 `EnvironmentFile`。不要在日志、聊天或提交中输出 `docker inspect`、环境文件或真实路径。
 
+## MoviePilot 自动同步
+
+使用 `compose.sync.yaml` 启用独立的 `kino-sync`。在私有环境文件中配置 `MOVIEPILOT_URL`、`MOVIEPILOT_TOKEN_FILE`（宿主机上的 `0600` 文件，只读挂载给同步进程）和现有缓存的容器内路径 `KINO_POSTER_CACHE`。已有人工锁定时，设置 `KINO_SYNC_OVERRIDES` 指向数据卷内、同步进程可读的私有 JSON 文件。两个容器都以 UID 10001 运行，媒体挂载只读。令牌只传给同步容器。
+
+```sh
+docker compose -f compose.yaml -f compose.sync.yaml up -d --build
+```
+
+同步进程启动后执行一次，之后按上次执行结束起算的 `KINO_SYNC_INTERVAL` 定时执行，默认 `24h`。管理页的「立即同步」使用同一个任务。管理员可通过 `GET /api/v1/sync` 查看状态，用带 CSRF 校验的 `POST /api/v1/sync` 触发同步。已排队或执行中的任务返回 HTTP 409。
+
+两端共用独立数据卷挂载的 `KINO_SYNC_DIR`，示例为 `/sync`。首次成功前继续读取 `KINO_POSTER_CACHE`。同步在独立目录生成并校验新缓存，原子替换 `status.json` 中的版本指针。失败时继续读取原版本。后续切换无需重启 Kino。请为当前版本、上一版和暂存目录预留空间，并保留初始缓存。
+
+首次部署后，先在管理页确认同步结果，再在同一播放会话中跨一次同步连续取流，检查海报和简介是否更新。回滚时停止同步进程，恢复原服务配置和原缓存路径。
+
 ## MoviePilot 离线同步
 
 独立的 `kino-sync` 工具只读访问 MoviePilot V3 的媒体元数据和图片接口，不依赖 Emby 数据库，也不把令牌传给常驻的 Kino 服务。来源、令牌和视图目录从环境读取：

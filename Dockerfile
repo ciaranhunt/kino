@@ -18,6 +18,18 @@ RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/kino-sy
 FROM scratch AS sync-export
 COPY --from=sync-build /out/kino-sync /kino-sync
 
+FROM alpine:3.23 AS sync-runtime
+RUN apk add --no-cache ca-certificates imagemagick \
+    && command -v convert && command -v montage \
+    && addgroup -S -g 10001 kino \
+    && adduser -S -D -H -u 10001 -G kino kino \
+    && mkdir -p /sync \
+    && chown 10001:10001 /sync \
+    && chmod 700 /sync
+COPY --from=sync-build /out/kino-sync /usr/local/bin/kino-sync
+USER 10001:10001
+ENTRYPOINT ["/usr/local/bin/kino-sync"]
+
 FROM build AS server-build
 COPY --from=frontend /ui/internal/web/static/ui ./internal/web/static/ui
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/kino ./cmd/kino
@@ -27,9 +39,9 @@ FROM alpine:3.23
 RUN apk add --no-cache ffmpeg intel-media-driver \
     && addgroup -S -g 10001 kino \
     && adduser -S -D -H -u 10001 -G kino kino \
-    && mkdir -p /data \
-    && chown 10001:10001 /data \
-    && chmod 700 /data
+    && mkdir -p /data /sync \
+    && chown 10001:10001 /data /sync \
+    && chmod 700 /data /sync
 
 COPY --from=server-build /out/kino /usr/local/bin/kino
 

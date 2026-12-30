@@ -14,7 +14,9 @@ import (
 	"time"
 
 	"kino/internal/auth"
+	"kino/internal/autosync"
 	"kino/internal/httpapi/v1"
+	"kino/internal/media"
 	"kino/internal/scanner"
 	"kino/internal/store/sqlite"
 	"kino/internal/transcode"
@@ -183,6 +185,23 @@ func TestPlaybackInfoAdvertisesAndServesHLS(t *testing.T) {
 		if segment.Code != http.StatusOK || segment.Header().Get("Content-Type") != "video/mp2t" ||
 			segment.Body.Len() == 0 || segment.Body.Bytes()[0] != 0x47 {
 			t.Fatalf("segment=%d headers=%v bytes=%d", segment.Code, segment.Header(), segment.Body.Len())
+		}
+		// Keep the original playback URL and token across a cache publication.
+		dir := t.TempDir()
+		t.Setenv("KINO_SYNC_DIR", dir)
+		before := media.CacheVersion()
+		syncCtx, cancel := context.WithCancel(ctx)
+		err := autosync.Watch(syncCtx, dir, time.Hour, func(stage, previous string) error {
+			defer cancel()
+			return os.Mkdir(stage, 0700)
+		})
+		cancel()
+		if err != nil || media.CacheVersion() == before {
+			t.Fatalf("cache publication failed: %v", err)
+		}
+		next := request(http.MethodGet, strings.TrimSuffix(segmentPath, "seg-00000.ts")+"seg-00001.ts", token, nil, "")
+		if next.Code != http.StatusOK || next.Body.Len() == 0 || next.Body.Bytes()[0] != 0x47 {
+			t.Fatalf("next segment after cache switch=%d bytes=%d", next.Code, next.Body.Len())
 		}
 	}
 	if _, err := store.DB.Exec("DELETE FROM user_library_grants WHERE user_id=?", user.ID); err != nil {

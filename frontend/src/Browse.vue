@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, onMounted, computed } from "vue";
+import { ref, onMounted, onUnmounted, computed } from "vue";
 import {
   Play,
   ChevronRight,
@@ -10,6 +10,8 @@ import {
 } from "lucide-vue-next";
 import {
   api,
+  artworkVersion,
+  refresh,
   id,
   route,
   art,
@@ -66,7 +68,9 @@ async function more(section: (typeof sections.value)[number]) {
     busy.value = false;
   }
 }
-onMounted(async () => {
+let loadedVersion = "";
+async function load() {
+  const version = artworkVersion.value;
   try {
     if (detail) {
       const item = (current.value = await api<Item>("items/" + id));
@@ -91,11 +95,38 @@ onMounted(async () => {
       );
       if (home) resume.value = (await api<Page>("continue-watching")).items;
     }
+    loadedVersion = version;
   } catch (e) {
     report(e);
   } finally {
     loading.value = false;
   }
+}
+
+let timer: number | undefined;
+let checking = false;
+async function checkArtwork() {
+  if (document.hidden || checking || busy.value || loading.value) return;
+  checking = true;
+  try {
+    await refresh();
+    if (loadedVersion !== artworkVersion.value) await load();
+  } catch (e) {
+    report(e);
+  } finally {
+    checking = false;
+  }
+}
+onMounted(() => {
+  void load();
+  if (artworkVersion.value) {
+    timer = window.setInterval(checkArtwork, 15000);
+    document.addEventListener("visibilitychange", checkArtwork);
+  }
+});
+onUnmounted(() => {
+  window.clearInterval(timer);
+  document.removeEventListener("visibilitychange", checkArtwork);
 });
 </script>
 <template>
