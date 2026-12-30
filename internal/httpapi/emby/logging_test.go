@@ -16,7 +16,10 @@ func TestRequestLogMetadataIsSafe(t *testing.T) {
 	if request.URL.Path != "/emby/Items/item" || request.URL.RawQuery == "" {
 		t.Fatal("request fixture lost query")
 	}
-	for _, path := range []string{"/System/Info/Public", "/emby/Items/item", "/Items/item/Images/Primary", "/Videos/item/stream.mkv", "/Sessions/Playing"} {
+	for _, path := range []string{
+		"/System/Info/Public", "/emby/Items/item", "/Items/item/Images/Primary", "/Sessions/Playing",
+		"/Videos/item/stream.mkv", "/videos/item/stream.mkv", "/emby/videos/item/stream.mkv", "/emby/emby/videos/item/stream.mkv",
+	} {
 		if !isEmbyPath(path) {
 			t.Fatalf("path not classified as Emby: %s", path)
 		}

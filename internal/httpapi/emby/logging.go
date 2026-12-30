@@ -51,7 +51,7 @@ func isEmbyPath(path string) bool {
 	if strings.HasPrefix(path, "/emby/") || path == "/emby" {
 		return true
 	}
-	for _, prefix := range []string{"/System/", "/system/", "/Users/", "/UserViews", "/Items", "/Shows/", "/Videos/", "/Sessions/", "/Search/"} {
+	for _, prefix := range []string{"/System/", "/system/", "/Users/", "/UserViews", "/Items", "/Shows/", "/Videos/", "/videos/", "/Sessions/", "/Search/"} {
 		if strings.HasPrefix(path, prefix) {
 			return true
 		}

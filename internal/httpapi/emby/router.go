@@ -84,9 +84,13 @@ func register(ctx context.Context, mux *http.ServeMux, db *sql.DB, transcoder *t
 		get("/Items/{itemID}/Similar", a.similar)
 		get("/Items/{itemID}/PlaybackInfo", a.playbackInfo)
 		post("/Items/{itemID}/PlaybackInfo", a.playbackInfo)
-		get("/Videos/{itemID}/{file}", a.stream)
+		for _, path := range []string{"/Videos/{itemID}/{file}", "/videos/{itemID}/{file}"} {
+			get(path, a.stream)
+			if prefix == "/emby" {
+				get("/emby"+path, a.stream)
+			}
+		}
 		if prefix == "/emby" {
-			get("/emby/Videos/{itemID}/{file}", a.stream)
 			if a.transcoder != nil {
 				get("/api/v1/playback/{sessionID}/{resource...}", a.playbackResource)
 				get("/emby/api/v1/playback/{sessionID}/{resource...}", a.playbackResource)

@@ -64,7 +64,7 @@ func TestClientWorkflow(t *testing.T) {
 		if token != "" && !strings.Contains(path, "api_key=") {
 			req.Header.Set("X-Emby-Authorization", `MediaBrowser Client="SenPlayer", Token="`+token+`"`)
 		}
-		if strings.Contains(path, "/Videos/") {
+		if strings.Contains(path, "/Videos/") || strings.Contains(path, "/videos/") {
 			req.Header.Set("Range", "bytes=2-5")
 		}
 		result := httptest.NewRecorder()
@@ -232,12 +232,22 @@ func TestClientWorkflow(t *testing.T) {
 		if len(info.MediaSources) != 1 || info.MediaSources[0].Container != "mkv" || info.MediaSources[0].DirectStreamUrl != path || info.MediaSources[0].Path != path {
 			t.Fatal("source")
 		}
-		result := request("GET", prefix+info.MediaSources[0].DirectStreamUrl, "", 206)
-		if result.Body.String() != "2345" || result.Header().Get("Content-Range") != "bytes 2-5/10" {
-			t.Fatal("range")
+	}
+	var streamPaths []string
+	for _, prefix := range []string{"", "/emby", "/emby/emby"} {
+		for _, route := range []string{"/Videos/", "/videos/"} {
+			streamPath := prefix + route + episode.ID + "/stream.mkv"
+			streamPaths = append(streamPaths, streamPath)
+			result := request("GET", streamPath, "", 206)
+			if result.Body.String() != "2345" || result.Header().Get("Content-Range") != "bytes 2-5/10" {
+				t.Fatalf("invalid range for %s%s", prefix, route)
+			}
+			request("GET", prefix+route+"invalid-id/stream.mkv", "", 404)
+			request("GET", prefix+route+episode.ID+"/unknown.mkv", "", 404)
 		}
 	}
-	request("GET", "/emby/emby"+path, "", 206)
+	request("GET", "/emby"+path, "", 206)
+	request("GET", "/emby/videos/"+episode.ID+"/original.mkv", "", 206)
 	start := `{"ItemId":"` + episode.ID + `"`
 	request("POST", "/Sessions/Playing", start+`}`, 204)
 	request("POST", "/Sessions/Playing/Progress", start+`,"PositionTicks":120000000,"RunTimeTicks":900000000}`, 204)
@@ -249,11 +259,16 @@ func TestClientWorkflow(t *testing.T) {
 	}
 	_, err = db.Exec("DELETE FROM user_library_grants WHERE user_id=?", user.ID)
 	check(err)
-	request("GET", path, "", 404)
-	request("GET", "/emby/emby"+path, "", 404)
+	for _, streamPath := range streamPaths {
+		request("GET", streamPath, "", 404)
+	}
 	request("GET", view.ImagePrimaryUrl, "", 404)
 	request("GET", item+"/Images/Primary", "", 404)
 	request("POST", "/Sessions/Playing/Progress", start+`,"PositionTicks":150000000}`, 404)
 	request("POST", "/Sessions/Logout", "", 204)
 	request("GET", "/Users/Me", "", 401)
+	token = ""
+	for _, streamPath := range streamPaths {
+		request("GET", streamPath, "", 401)
+	}
 }
