@@ -334,7 +334,7 @@ func (api *client) episodes(db *sql.DB, index map[string]*entry, stage string, c
 		mutex.Lock()
 		defer mutex.Unlock()
 		for _, part := range groups[key] {
-			if part.address = paths[part.number]; part.address != "" {
+			if part.address = paths[part.number]; part.address != "" || part.previous != "" {
 				tasks = append(tasks, part)
 			}
 		}
@@ -345,7 +345,17 @@ func (api *client) episodes(db *sql.DB, index map[string]*entry, stage string, c
 	}
 	var cached atomic.Int64
 	err = parallel(8, tasks, func(part episode) error {
-		if err := api.saveImage(stage, config.artworkSource(part.previous, part.id+".poster", part.address), part.id+".poster", part.address); err != nil {
+		name := part.id + ".poster"
+		if part.address == "" {
+			data := previousImage(part.previous, name)
+			if data == nil {
+				return nil
+			}
+			if err := os.WriteFile(filepath.Join(stage, name), data, 0600); err != nil {
+				return fmt.Errorf("%s still: %w", part.id, err)
+			}
+			config.artworkSource(part.previous, name, "")
+		} else if err := api.saveImage(stage, config.artworkSource(part.previous, name, part.address), name, part.address); err != nil {
 			return fmt.Errorf("%s still: %w", part.id, err)
 		}
 		cached.Add(1)

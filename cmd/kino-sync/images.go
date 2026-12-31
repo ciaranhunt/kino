@@ -123,18 +123,24 @@ func (api *client) download(address string) []byte {
 	return imageCommand(data, "convert", "-limit", "area", "24MP", "-limit", "disk", "0", codec+":-", "-thumbnail", "1920x1920>", "-strip", "-quality", "90", "jpeg:-")
 }
 
-func (api *client) saveImage(stage, previous, name, address string) error {
-	var data []byte
-	if exists(previous, name) {
-		file, err := os.OpenInRoot(previous, name)
-		if err == nil {
-			data, err = io.ReadAll(io.LimitReader(file, 20<<20+1))
-			file.Close()
-			if err != nil || !validJPEG(data) {
-				data = nil
-			}
-		}
+func previousImage(previous, name string) []byte {
+	if !exists(previous, name) {
+		return nil
 	}
+	file, err := os.OpenInRoot(previous, name)
+	if err != nil {
+		return nil
+	}
+	defer file.Close()
+	data, err := io.ReadAll(io.LimitReader(file, 20<<20+1))
+	if err != nil || !validJPEG(data) {
+		return nil
+	}
+	return data
+}
+
+func (api *client) saveImage(stage, previous, name, address string) error {
+	data := previousImage(previous, name)
 	for attempt := 0; attempt < 2 && len(data) == 0 && address != ""; attempt++ {
 		data = api.download(address)
 	}

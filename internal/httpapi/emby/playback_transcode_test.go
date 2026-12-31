@@ -1,6 +1,7 @@
 package emby
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -70,7 +71,7 @@ func TestPlaybackInfoAdvertisesAndServesHLS(t *testing.T) {
 	manager := transcode.NewManager(transcode.Config{
 		Mode: "software", Hardware: "none", FFmpeg: mustToolPath(t, "ffmpeg"),
 		FFprobe: mustToolPath(t, "ffprobe"), MaxConcurrency: 2,
-		SegmentSeconds: 6, SessionTTL: time.Hour,
+		SegmentSeconds: 3, SessionTTL: time.Hour,
 	})
 	mux := http.NewServeMux()
 	if err := RegisterWithTranscoder(ctx, mux, store.DB, manager); err != nil {
@@ -180,29 +181,39 @@ func TestPlaybackInfoAdvertisesAndServesHLS(t *testing.T) {
 		if playlist.Code != http.StatusOK || !strings.Contains(playlist.Body.String(), "seg-00000.ts") {
 			t.Fatalf("variant playlist=%d %s", playlist.Code, playlist.Body.String())
 		}
-		segmentPath := strings.TrimSuffix(playlistPath, "/index.m3u8") + "/seg-00000.ts"
-		segment := request(http.MethodGet, segmentPath, token, nil, "")
-		if segment.Code != http.StatusOK || segment.Header().Get("Content-Type") != "video/mp2t" ||
-			segment.Body.Len() == 0 || segment.Body.Bytes()[0] != 0x47 {
-			t.Fatalf("segment=%d headers=%v bytes=%d", segment.Code, segment.Header(), segment.Body.Len())
+		var segments [][]byte
+		fetch := func(index int) {
+			t.Helper()
+			name := fmt.Sprintf("seg-%05d.ts", index)
+			if !strings.Contains(playlist.Body.String(), name) {
+				t.Fatalf("missing %s in playlist: %s", name, playlist.Body.String())
+			}
+			path := strings.TrimSuffix(playlistPath, "index.m3u8") + name
+			segment := request(http.MethodGet, path, token, nil, "")
+			data := segment.Body.Bytes()
+			if segment.Code != http.StatusOK || segment.Header().Get("Content-Type") != "video/mp2t" ||
+				len(data) == 0 || len(data)%188 != 0 || data[0] != 0x47 {
+				t.Fatalf("%s status=%d headers=%v bytes=%d", name, segment.Code, segment.Header(), len(data))
+			}
+			probe := exec.Command("ffprobe", "-v", "error", "-select_streams", "v:0", "-count_packets",
+				"-show_entries", "stream=nb_read_packets", "-of", "csv=p=0", "-i", "pipe:0")
+			probe.Stdin = bytes.NewReader(data)
+			output, err := probe.Output()
+			if err != nil || strings.TrimSpace(string(output)) == "" || strings.Contains(string(output), "N/A") {
+				t.Fatalf("%s video packets=%q: %v", name, output, err)
+			}
+			for _, earlier := range segments {
+				if bytes.Equal(earlier, data) {
+					t.Fatalf("%s repeated an earlier segment", name)
+				}
+			}
+			segments = append(segments, data)
 		}
-		// Keep the original playback URL and token across a cache publication.
+		fetch(0)
 		dir := t.TempDir()
 		t.Setenv("KINO_SYNC_DIR", dir)
-		before := media.CacheVersion()
-		syncCtx, cancel := context.WithCancel(ctx)
-		err := autosync.Watch(syncCtx, dir, time.Hour, func(stage, previous string) error {
-			defer cancel()
-			return os.Mkdir(stage, 0700)
-		})
-		cancel()
-		if err != nil || media.CacheVersion() == before {
-			t.Fatalf("cache publication failed: %v", err)
-		}
-		next := request(http.MethodGet, strings.TrimSuffix(segmentPath, "seg-00000.ts")+"seg-00001.ts", token, nil, "")
-		if next.Code != http.StatusOK || next.Body.Len() == 0 || next.Body.Bytes()[0] != 0x47 {
-			t.Fatalf("next segment after cache switch=%d bytes=%d", next.Code, next.Body.Len())
-		}
+		checkPlaybackDuringSync(t, dir, fetch)
+		fetch(2)
 	}
 	if _, err := store.DB.Exec("DELETE FROM user_library_grants WHERE user_id=?", user.ID); err != nil {
 		t.Fatal(err)
@@ -212,6 +223,55 @@ func TestPlaybackInfoAdvertisesAndServesHLS(t *testing.T) {
 		t.Fatalf("revoked HLS=%d %s", res.Code, res.Body.String())
 	}
 	_ = other
+}
+
+func checkPlaybackDuringSync(t *testing.T, dir string, fetch func(int)) {
+	t.Helper()
+	before := media.CacheVersion()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	blocked := make(chan struct{})
+	release := make(chan struct{})
+	done := make(chan struct{})
+	var watchErr error
+	go func() {
+		defer close(done)
+		watchErr = autosync.Watch(ctx, dir, time.Hour, func(stage, previous string) error {
+			defer cancel()
+			close(blocked)
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-release:
+				return os.Mkdir(stage, 0700)
+			}
+		})
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+	select {
+	case <-blocked:
+	case <-done:
+		t.Fatalf("sync stopped before reaching upstream: %v", watchErr)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	running, err := autosync.Read(dir)
+	if err != nil || running.State != "running" || media.CacheVersion() != before {
+		t.Fatalf("blocked sync status=%+v err=%v", running, err)
+	}
+	fetch(1)
+	if media.CacheVersion() != before {
+		t.Fatal("cache changed during blocked segment request")
+	}
+	close(release)
+	<-done
+	published, err := autosync.Read(dir)
+	if watchErr != nil || err != nil || published.State != "success" || published.Version == "" ||
+		published.Version == running.Version || media.CacheVersion() == before {
+		t.Fatalf("cache publication status=%+v read=%v watch=%v", published, err, watchErr)
+	}
 }
 
 func TestPlaybackInfoAudioSubtitleSelectionAndRoutes(t *testing.T) {
