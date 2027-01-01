@@ -2,6 +2,7 @@
 import { ref, onMounted } from "vue";
 import { Plus, RefreshCw, Trash2 } from "lucide-vue-next";
 import SyncPanel from "./SyncPanel.vue";
+import MoviePilotKeys from "./MoviePilotKeys.vue";
 import { api, refresh, libraries, id, error, report, type User } from "./store";
 interface Scan {
   status: string;
@@ -160,6 +161,7 @@ function remove(key: string) {
     </template>
     <template v-else>
       <SyncPanel />
+      <MoviePilotKeys />
       <form
         class="panel"
         @submit.prevent="

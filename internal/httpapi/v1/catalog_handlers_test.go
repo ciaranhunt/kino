@@ -107,6 +107,22 @@ func getJSON(t *testing.T, handler http.Handler, path string, session *http.Cook
 	return res
 }
 
+func TestHomeShowsNewlyAddedTitlesFirst(t *testing.T) {
+	s := newCatalogTestServer(t)
+	if _, err := s.store.DB.Exec(`UPDATE media_items SET created_at=CASE WHEN title='Beta Film' THEN '2026-01-01T00:00:00Z' ELSE '2025-01-01T00:00:00Z' END`); err != nil {
+		t.Fatal(err)
+	}
+	path := "/api/v1/libraries/" + s.libraryID + "/items?sort=recent&limit=1"
+	result := getJSON(t, s.handler, path, s.admin)
+	var page sqlite.CatalogPage
+	if result.Code != 200 || json.Unmarshal(result.Body.Bytes(), &page) != nil || len(page.Items) != 1 || page.Items[0].Title != "Beta Film" {
+		t.Fatalf("homepage=%d %s", result.Code, result.Body.String())
+	}
+	if result := getJSON(t, s.handler, path, s.viewer(t, "ungranted", false)); result.Code != 404 {
+		t.Fatalf("ungranted library status=%d", result.Code)
+	}
+}
+
 func TestCatalogPaginationSearchAndHierarchy(t *testing.T) {
 	s := newCatalogTestServer(t)
 	first := getJSON(t, s.handler, "/api/v1/libraries/"+s.libraryID+"/items?limit=1", s.admin)

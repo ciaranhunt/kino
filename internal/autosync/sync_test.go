@@ -149,6 +149,39 @@ func TestWatchPublicationAndRecovery(t *testing.T) {
 	}
 }
 
+func TestBackgroundRequestDuringBuild(t *testing.T) {
+	dir := t.TempDir()
+	ctx, stop := context.WithTimeout(t.Context(), 5*time.Second)
+	defer stop()
+	runs := 0
+	err := Watch(ctx, dir, time.Hour, func(stage, previous string) error {
+		runs++
+		if runs == 1 {
+			for range 3 {
+				if err := RequestBackground(dir); err != nil {
+					return err
+				}
+			}
+			status, err := Read(dir)
+			if err != nil || status.State != "running" || !status.Rerun {
+				t.Fatal(status, err)
+			}
+			if ok, err := Request(dir); ok || err != nil {
+				t.Fatal(ok, err)
+			}
+			return errors.New("first build failed")
+		}
+		stop()
+		return os.Mkdir(stage, 0700)
+	})
+	if err != nil || runs != 2 {
+		t.Fatal(runs, err)
+	}
+	if status, err := Read(dir); err != nil || status.State != "success" || status.Rerun {
+		t.Fatal(status, err)
+	}
+}
+
 func TestScheduledAndUnsafePaths(t *testing.T) {
 	dir := t.TempDir()
 	ctx, stop := context.WithTimeout(t.Context(), 3*time.Second)

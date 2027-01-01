@@ -3,6 +3,8 @@ package app
 import (
 	"context"
 	"database/sql"
+	"errors"
+
 	"kino/internal/scanner"
 	"kino/internal/store/sqlite"
 )
@@ -14,27 +16,41 @@ func (s ScanService) Start(ctx context.Context, library sqlite.Library) (sqlite.
 	if err != nil {
 		return sqlite.Scan{}, err
 	}
-	go s.run(context.Background(), scan.ID, library)
+	go s.run(context.Background(), scan.ID, library, false)
 	return scan, nil
 }
+
 func (s ScanService) Get(ctx context.Context, id string) (sqlite.Scan, error) {
 	return sqlite.GetScan(ctx, s.DB, id)
 }
+
 func (s ScanService) List(ctx context.Context, libraryID string, limit int) ([]sqlite.Scan, error) {
 	return sqlite.ListScans(ctx, s.DB, libraryID, limit)
 }
-func (s ScanService) run(ctx context.Context, scanID string, library sqlite.Library) {
-	if err := sqlite.MarkScanRunning(ctx, s.DB, scanID); err != nil {
-		return
+
+func (s ScanService) run(ctx context.Context, scanID string, library sqlite.Library, automatic bool) error {
+	err := sqlite.MarkScanRunning(ctx, s.DB, scanID)
+	if err == nil {
+		err = s.publishScan(ctx, scanID, library, automatic)
 	}
+	if err != nil {
+		// A shutdown can cancel the walk before the failed status is recorded.
+		if markErr := sqlite.MarkScanFailed(context.WithoutCancel(ctx), s.DB, scanID, err.Error()); markErr != nil {
+			return errors.Join(err, markErr)
+		}
+	}
+	return err
+}
+
+func (s ScanService) publishScan(ctx context.Context, scanID string, library sqlite.Library, automatic bool) error {
 	items, err := scanner.Scan(ctx, library.RootPath, library.Type)
 	if err != nil {
-		_ = sqlite.MarkScanFailed(ctx, s.DB, scanID, err.Error())
-		return
+		return err
+	}
+	if automatic {
+		_, err = sqlite.PublishRefreshScan(ctx, s.DB, library.ID, scanID, items)
+		return err
 	}
 	_, err = sqlite.ReplaceCatalogAndCompleteScan(ctx, s.DB, library.ID, scanID, items)
-	if err != nil {
-		_ = sqlite.MarkScanFailed(ctx, s.DB, scanID, err.Error())
-		return
-	}
+	return err
 }

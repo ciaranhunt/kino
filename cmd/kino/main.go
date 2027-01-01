@@ -10,6 +10,7 @@ import (
 	"syscall"
 	"time"
 
+	"kino/internal/app"
 	"kino/internal/auth"
 	"kino/internal/config"
 	"kino/internal/httpapi/emby"
@@ -82,7 +83,15 @@ func run() error {
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
+	refreshDone := make(chan struct{})
+	go func() {
+		defer close(refreshDone)
+		(app.ScanService{DB: store.DB}).WatchRefresh(ctx)
+	}()
+	defer func() {
+		stop()
+		<-refreshDone
+	}()
 	serverErr := make(chan error, 1)
 	go func() {
 		slog.Info("server listening", "address", cfg.ListenAddr, "database", cfg.DatabasePath)

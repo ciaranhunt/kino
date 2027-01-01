@@ -32,7 +32,16 @@ func (a *API) listLibraryItems(w http.ResponseWriter, r *http.Request) {
 	service := app.CatalogService{DB: a.db}
 	var page sqlite.CatalogPage
 	var err error
-	if query.Search != "" && query.ParentID == nil {
+	if r.URL.Query().Get("sort") == "recent" && query.ParentID == nil && query.Search == "" && query.Cursor == "" {
+		var entries []sqlite.CatalogEntry
+		entries, _, err = service.Select(r.Context(), user, sqlite.CatalogSelection{
+			LibraryID: query.LibraryID, Sort: "recent", Descending: true, Limit: query.Limit,
+		})
+		page.Items = make([]sqlite.MediaItem, 0, len(entries))
+		for _, entry := range entries {
+			page.Items = append(page.Items, entry.MediaItem)
+		}
+	} else if query.Search != "" && query.ParentID == nil {
 		page, err = service.Search(r.Context(), user, query.LibraryID, query.Search, query.Cursor, query.Limit)
 	} else {
 		page, err = service.List(r.Context(), user, query)

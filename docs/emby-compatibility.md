@@ -8,6 +8,14 @@
 
 `PlaybackInfo` 的 `MediaSources[].Path` 和 `DirectStreamUrl` 均为 `/Videos/{id}/stream.{ext}?Static=true`。SenPlayer 会自行拼接服务器基址，返回值不能额外携带 `/emby`。根路径、`/emby` 和旧缓存造成的 `/emby/emby/Videos/…` 均通过相同授权和 Range 处理，不在播放地址中嵌入令牌。转换 URL 使用 `/api/v1/playback/{session}/master.m3u8`，每次取清单和分片都重新检查当前账号、会话归属和媒体库授权。
 
+## MoviePilot 自动入库
+
+在 Kino 的「设置 → 媒体库管理 → MoviePilot 自动入库」中选择允许刷新的媒体库。每个库填写 **MoviePilot 容器看到的目录**。例如 Kino 的 `/media/movies` 和 `/media/series` 可以分别映射到 `/media/movie` 和 `/media/tvshow`。生成 API Key 后立即复制，关闭面板后只能撤销并重新生成。
+
+在 MoviePilot 添加 Emby 媒体服务器，填写 Kino 根地址（不带 `/emby`）、用户名 `MoviePilot` 和刚生成的 API Key，启用整理后的媒体库刷新。密钥只允许查询已授权的库及其电影、剧集和发送刷新请求。Kino 只保存密钥摘要。不要让反向代理记录带 `api_key` 的查询字符串。
+
+`POST /emby/Items/{id}/Refresh` 接受库或条目 ID，`POST /emby/Library/Refresh` 刷新密钥获准访问的库。HTTP 204 表示已受理。Kino 合并同库的连续通知并在后台扫描，扫描期间到达的通知会触发补扫。每 24 小时再核对一次已授权库。扫描成功后刷新首页即可查看新片，远程海报和简介由独立 `kino-sync` 后台补齐。管理页的「最近扫描」可查看入库结果。
+
 ## 字幕与多音轨
 
 `PlaybackInfo` 的 `MediaSources[].MediaStreams` 包含视频、全部音轨和可转换字幕。每条音轨返回 `Index`、`Codec`、`Language`、`DisplayTitle`、`Channels`、`ChannelLayout` 和 `IsDefault`；字幕还返回 `IsExternal`、`IsTextSubtitleStream` 和 `DeliveryMethod`。`DefaultAudioStreamIndex` 和 `DefaultSubtitleStreamIndex` 与当前会话一致，未选字幕时为 `-1`。

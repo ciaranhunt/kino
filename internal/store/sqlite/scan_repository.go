@@ -24,17 +24,61 @@ type Scan struct {
 }
 
 func StartScan(ctx context.Context, db *sql.DB, libraryID string) (Scan, error) {
-	id, err := domain.NewID()
+	id, err := insertScan(ctx, db, libraryID)
 	if err != nil {
 		return Scan{}, err
 	}
+	return GetScan(ctx, db, id)
+}
+
+func insertScan(ctx context.Context, db interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}, libraryID string) (string, error) {
+	id, err := domain.NewID()
+	if err != nil {
+		return "", err
+	}
 	if _, err := db.ExecContext(ctx, "INSERT INTO scans(id,library_id,status) VALUES (?, ?, 'queued')", id, libraryID); err != nil {
 		if strings.Contains(strings.ToLower(err.Error()), "unique constraint") {
-			return Scan{}, ErrScanActive
+			return "", ErrScanActive
 		}
-		return Scan{}, err
+		return "", err
 	}
-	return GetScan(ctx, db, id)
+	return id, nil
+}
+
+// Keep the grants and claimed generation until the scan reaches a terminal
+// state. The completion trigger acknowledges only the generation we scanned.
+func ClaimRefreshScan(ctx context.Context, db *sql.DB, now int64) (Scan, Library, error) {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return Scan{}, Library{}, err
+	}
+	defer tx.Rollback()
+	var library Library
+	err = tx.QueryRowContext(ctx, `SELECT l.id,l.root_path,l.type FROM refresh_queue q
+		JOIN libraries l ON l.id=q.library_id AND l.enabled=1
+		WHERE q.due_at<=? AND q.scan_id IS NULL AND EXISTS (SELECT 1 FROM refresh_queue_grants g WHERE g.library_id=l.id)
+		AND NOT EXISTS (SELECT 1 FROM scans s WHERE s.library_id=l.id AND s.status IN ('queued','running'))
+		ORDER BY q.due_at,l.id LIMIT 1`, now).Scan(&library.ID, &library.RootPath, &library.Type)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Scan{}, Library{}, ErrNotFound
+	}
+	if err != nil {
+		return Scan{}, Library{}, err
+	}
+	id, err := insertScan(ctx, tx, library.ID)
+	if err != nil {
+		return Scan{}, Library{}, err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE refresh_queue SET scan_id=?, claimed_generation=generation WHERE library_id=?`, id, library.ID); err != nil {
+		return Scan{}, Library{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return Scan{}, Library{}, err
+	}
+	library.Enabled = true
+	return Scan{ID: id, LibraryID: library.ID, Status: "queued"}, library, nil
 }
 func GetScan(ctx context.Context, db *sql.DB, id string) (Scan, error) {
 	var s Scan
@@ -103,7 +147,17 @@ func MarkScanFailed(ctx context.Context, db *sql.DB, id string, summary string) 
 // process. Transactions published with ReplaceCatalogAndCompleteScan cannot be
 // left half-complete, so startup recovery never needs to modify the catalog.
 func RecoverInterruptedScans(ctx context.Context, db *sql.DB) (int, error) {
-	result, err := db.ExecContext(ctx, `UPDATE scans
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	// Interrupted work can resume immediately. Keep any newer notification's deadline.
+	if _, err := tx.ExecContext(ctx, `UPDATE refresh_queue SET scan_id=NULL, claimed_generation=NULL
+		WHERE scan_id IN (SELECT id FROM scans WHERE status IN ('queued','running'))`); err != nil {
+		return 0, err
+	}
+	result, err := tx.ExecContext(ctx, `UPDATE scans
 		SET status='failed',finished_at=?,error_summary=?
 		WHERE status IN ('queued','running')`,
 		time.Now().UTC().Format(time.RFC3339Nano), interruptedScanSummary)
@@ -114,7 +168,7 @@ func RecoverInterruptedScans(ctx context.Context, db *sql.DB) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	return int(affected), nil
+	return int(affected), tx.Commit()
 }
 
 func ListScans(ctx context.Context, db *sql.DB, libraryID string, limit int) ([]Scan, error) {

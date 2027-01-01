@@ -26,14 +26,10 @@ type API struct {
 }
 
 func Register(ctx context.Context, mux *http.ServeMux, db *sql.DB) error {
-	return register(ctx, mux, db, nil)
+	return RegisterWithTranscoder(ctx, mux, db, nil)
 }
 
 func RegisterWithTranscoder(ctx context.Context, mux *http.ServeMux, db *sql.DB, transcoder *transcode.Manager) error {
-	return register(ctx, mux, db, transcoder)
-}
-
-func register(ctx context.Context, mux *http.ServeMux, db *sql.DB, transcoder *transcode.Manager) error {
 	a := API{
 		sessions:   app.EmbySessions{DB: db},
 		catalog:    app.CatalogService{DB: db},
@@ -60,15 +56,21 @@ func register(ctx context.Context, mux *http.ServeMux, db *sql.DB, transcoder *t
 		get("/System/Ext/ServerDomains", a.serverDomains)
 		add("GET", "/Users/Public", func(w http.ResponseWriter, _ *http.Request) { jsonResponse(w, []any{}) })
 		add("POST", "/Users/AuthenticateByName", a.login)
-		get("/System/Info", func(w http.ResponseWriter, r *http.Request, _ sqlite.User) { a.publicInfo(w, r) })
+		add("GET", "/Users", a.requireRefreshKey(a.refreshUsers))
+		add("GET", "/Users/Query", a.requireRefreshKey(a.refreshUsers))
+		add("GET", "/Library/VirtualFolders/Query", a.requireRefreshKey(a.refreshVirtualFolders))
+		add("GET", "/Library/SelectableMediaFolders", a.requireRefreshKey(a.refreshFolders))
+		add("POST", "/Library/Refresh", a.requireRefreshKey(a.refreshLibrary))
+		add("POST", "/Items/{itemID}/Refresh", a.requireRefreshKey(a.refreshLibrary))
+		add("GET", "/System/Info", a.refreshOrUser(a.refreshInfo, func(w http.ResponseWriter, r *http.Request, _ sqlite.User) { a.publicInfo(w, r) }))
 		get("/Users/Me", a.currentUser)
 		get("/Users/{userID}", a.currentUser)
-		get("/Users/{userID}/Views", a.views)
+		add("GET", "/Users/{userID}/Views", a.refreshOrUser(a.refreshViews, a.views))
 		get("/UserViews", a.views)
 		get("/Users/{userID}/Items/Root", a.rootItem)
-		get("/Users/{userID}/Items", a.items)
-		get("/Items", a.items)
-		get("/Items/Counts", a.counts)
+		add("GET", "/Users/{userID}/Items", a.refreshOrUser(a.refreshItems, a.items))
+		add("GET", "/Items", a.refreshOrUser(a.refreshItems, a.items))
+		add("GET", "/Items/Counts", a.refreshOrUser(a.refreshCounts, a.counts))
 		get("/Search/Hints", a.searchHints)
 		get("/Users/{userID}/Items/{itemID}", a.item)
 		get("/Items/{itemID}", a.item)
@@ -188,6 +190,10 @@ func (a API) currentUser(w http.ResponseWriter, _ *http.Request, user sqlite.Use
 }
 
 func (a API) login(w http.ResponseWriter, r *http.Request) {
+	if strings.HasPrefix(accessToken(r), sqlite.RefreshTokenPrefix) {
+		respondError(w, app.ErrUnauthorized)
+		return
+	}
 	var body struct {
 		Username string
 		Pw       string

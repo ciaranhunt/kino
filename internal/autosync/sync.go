@@ -17,6 +17,7 @@ type Status struct {
 	FinishedAt time.Time `json:"finished_at"`
 	Message    string    `json:"message"`
 	Version    string    `json:"version"`
+	Rerun      bool      `json:"rerun,omitempty"`
 }
 
 // Read returns idle before the first request. Version always denotes the last
@@ -124,6 +125,26 @@ func Request(dir string) (bool, error) {
 	})
 }
 
+// RequestBackground coalesces notifications into one pending run, including
+// notifications that arrive while the current build is already reading data.
+func RequestBackground(dir string) error {
+	_, err := update(dir, func(status *Status) bool {
+		switch status.State {
+		case "queued":
+			return false
+		case "running":
+			if status.Rerun {
+				return false
+			}
+			status.Rerun = true
+		default:
+			status.State = "queued"
+		}
+		return true
+	})
+	return err
+}
+
 // Watch runs immediately on startup, then at interval after completion or on
 // demand. build must create and validate stage. Keep the current version and
 // its predecessor so readers can finish using the previous path.
@@ -150,6 +171,7 @@ func Watch(ctx context.Context, dir string, interval time.Duration, build func(s
 				previous = filepath.Join(dir, status.Version)
 			}
 			status.State = "running"
+			status.Rerun = false
 			status.StartedAt = time.Now().UTC()
 			return true
 		})
@@ -168,6 +190,10 @@ func Watch(ctx context.Context, dir string, interval time.Duration, build func(s
 					status.State = "success"
 					status.Version = version
 					status.Message = "同步完成"
+				}
+				if status.Rerun {
+					status.State = "queued"
+					status.Rerun = false
 				}
 				return true
 			})

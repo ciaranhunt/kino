@@ -52,6 +52,7 @@ function page(lib: Library, cursor = "") {
         query,
         cursor,
         limit: home ? "18" : "48",
+        ...(home ? { sort: "recent" } : {}),
         parentId: detail ? id : "",
       }),
   );

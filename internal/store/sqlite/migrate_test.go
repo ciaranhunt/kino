@@ -26,8 +26,8 @@ func TestMigrateAppliesEmbeddedMigrationsIdempotently(t *testing.T) {
 	if err := store.DB.QueryRow("SELECT COUNT(*) FROM schema_migrations").Scan(&count); err != nil {
 		t.Fatal(err)
 	}
-	if count != 6 {
-		t.Fatalf("expected 6 migration records, got %d", count)
+	if count != 8 {
+		t.Fatalf("expected 8 migration records, got %d", count)
 	}
 	if err := store.DB.QueryRow("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('users', 'libraries', 'media_items', 'media_files', 'user_library_grants', 'playback_progress', 'scans', 'emby_server', 'emby_sessions')").Scan(&count); err != nil {
 		t.Fatal(err)
@@ -135,7 +135,7 @@ func TestMigrateUpgradesExistingDatabaseAndPreservesData(t *testing.T) {
 	if err := store.DB.QueryRow("SELECT COUNT(*) FROM libraries WHERE id='movies' AND root_path='/srv/movies'").Scan(&libraries); err != nil || libraries != 1 {
 		t.Fatalf("preserved library count=%d err=%v", libraries, err)
 	}
-	if err := store.DB.QueryRow("SELECT COUNT(*) FROM schema_migrations").Scan(&migrationsApplied); err != nil || migrationsApplied != 6 {
+	if err := store.DB.QueryRow("SELECT COUNT(*) FROM schema_migrations").Scan(&migrationsApplied); err != nil || migrationsApplied != 8 {
 		t.Fatalf("migration count=%d err=%v", migrationsApplied, err)
 	}
 	if err := store.DB.QueryRow("SELECT COUNT(*) FROM pragma_table_info('media_items') WHERE name='artwork_path'").Scan(&migrationsApplied); err != nil || migrationsApplied != 1 {

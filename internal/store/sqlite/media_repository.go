@@ -18,7 +18,7 @@ type CatalogStats struct {
 }
 
 func ReplaceCatalog(ctx context.Context, db *sql.DB, libraryID, scanID string, items []scanner.Discovered) (CatalogStats, error) {
-	return replaceCatalog(ctx, db, libraryID, scanID, items, false)
+	return replaceCatalog(ctx, db, libraryID, scanID, items, false, false)
 }
 
 // ReplaceCatalogAndCompleteScan atomically publishes the new catalog and the
@@ -26,16 +26,35 @@ func ReplaceCatalog(ctx context.Context, db *sql.DB, libraryID, scanID string, i
 // becomes visible and startup recovery can fail the scan without touching the
 // previous catalog.
 func ReplaceCatalogAndCompleteScan(ctx context.Context, db *sql.DB, libraryID, scanID string, items []scanner.Discovered) (CatalogStats, error) {
-	return replaceCatalog(ctx, db, libraryID, scanID, items, true)
+	return replaceCatalog(ctx, db, libraryID, scanID, items, true, false)
 }
 
-func replaceCatalog(ctx context.Context, db *sql.DB, libraryID, scanID string, items []scanner.Discovered, completeScan bool) (CatalogStats, error) {
+func PublishRefreshScan(ctx context.Context, db *sql.DB, libraryID, scanID string, items []scanner.Discovered) (CatalogStats, error) {
+	return replaceCatalog(ctx, db, libraryID, scanID, items, true, true)
+}
+
+func replaceCatalog(ctx context.Context, db *sql.DB, libraryID, scanID string, items []scanner.Discovered, completeScan, automatic bool) (CatalogStats, error) {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return CatalogStats{}, err
 	}
 	defer tx.Rollback()
 	stats := CatalogStats{FilesSeen: len(items)}
+	if automatic {
+		var authorized, populated bool
+		err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM refresh_queue q
+			JOIN libraries l ON l.id=q.library_id AND l.enabled=1 WHERE q.scan_id=? AND q.library_id=?),
+			EXISTS(SELECT 1 FROM media_items WHERE library_id=?)`, scanID, libraryID, libraryID).Scan(&authorized, &populated)
+		if err != nil {
+			return stats, err
+		}
+		if !authorized {
+			return stats, ErrScanTransition
+		}
+		if len(items) == 0 && populated {
+			return stats, fmt.Errorf("automatic scan found no media in a populated library")
+		}
+	}
 
 	existingItems := make(map[string]string)
 	existingFiles := make(map[string]string)
