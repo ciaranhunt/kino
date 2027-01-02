@@ -91,4 +91,4 @@ docker compose start kino
 - **数据库目录不可写**：确认 `/data` 或 `KINO_DATABASE` 父目录对运行用户 UID `10001` 可写。
 - **添加媒体库提示目录不存在或不可读**：管理员填写的是服务进程内路径。容器部署时，应填写挂载后的 `/media/...`，并确认宿主目录对容器只读挂载成功。
 - **登录后会话立即失效**：确认重启前后 `KINO_SESSION_SECRET` 一致；通过 HTTPS 访问时设置 `KINO_SECURE_COOKIES=true`。
-- **浏览器无法播放**：先确认 `KINO_TRANSCODE` 未设为 `disabled`，镜像内有 `ffmpeg` 和 `ffprobe`，并查看服务日志。HEVC、AC-3 等会按需转为 HLS；若仍失败，可暂时设置 `KINO_HWACCEL=none` 排除硬件问题。当前不支持 HDR 色调映射、多音轨和字幕烧录，服务仍会保留可播放的原片入口。
+- **浏览器无法播放**：先确认 `KINO_TRANSCODE` 未设为 `disabled`，镜像内有 `ffmpeg` 和 `ffprobe`，并查看服务日志。HEVC 视频和 AC-3 音频会按需转码并通过 HLS 播放。启用转码后可选择音轨与文本字幕；若仍失败，可暂时设置 `KINO_HWACCEL=none` 排除硬件问题。当前不支持 HDR 色调映射、PGS/VobSub 等图像字幕、完整 ASS 样式和字幕烧录。仍可尝试原片直放。

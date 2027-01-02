@@ -110,6 +110,7 @@ node --test tests/player.test.cjs
 部署、SQLite 备份恢复和升级步骤见 [docs/operations.md](docs/operations.md)。完整验收路径见 [specs/001-lightweight-media-server/quickstart.md](specs/001-lightweight-media-server/quickstart.md)，v1 契约见 [specs/001-lightweight-media-server/contracts/openapi.yaml](specs/001-lightweight-media-server/contracts/openapi.yaml)。
 自适应播放的设计与验收记录见 [specs/002-adaptive-transcoding/spec.md](specs/002-adaptive-transcoding/spec.md) 和 [specs/002-adaptive-transcoding/validation.md](specs/002-adaptive-transcoding/validation.md)。
 字幕与多音轨的设计和验收记录见 [specs/003-subtitles-audio-tracks/spec.md](specs/003-subtitles-audio-tracks/spec.md) 和 [specs/003-subtitles-audio-tracks/validation.md](specs/003-subtitles-audio-tracks/validation.md)。
+真实浏览器和 SenPlayer 验收使用的固定片单见 [真实客户端验收片单](docs/acceptance-test-playlist.md)。
 相对 Emby 的已覆盖功能和剩余缺口见 [docs/emby-feature-gaps.md](docs/emby-feature-gaps.md)。
 
 首版功能及兼容范围见 [v1.0.0 发布说明](docs/release-v1.0.0.md)。本项目采用 [MIT 许可证](LICENSE)。
