@@ -52,6 +52,6 @@ EXPOSE 8090
 VOLUME ["/data"]
 
 HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
-    CMD wget -qO- http://127.0.0.1:8090/api/v1/healthz >/dev/null || exit 1
+    CMD wget -qO- "http://${KINO_LISTEN_ADDR}/api/v1/healthz" >/dev/null || exit 1
 
 ENTRYPOINT ["/usr/local/bin/kino"]
