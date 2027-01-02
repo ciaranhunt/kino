@@ -1,49 +1,23 @@
-# Opt in with -f compose.yaml -f compose.sync.yaml.
-# The initial cache and optional lock file are paths inside the data volume.
+# Optional configuration for the same Kino service.
 services:
   kino:
     environment:
       KINO_SYNC_DIR: /sync
       KINO_POSTER_CACHE: ${KINO_POSTER_CACHE:-/data/poster-cache}
-    volumes:
-      - kino-sync-state:/sync
-  kino-sync:
-    build:
-      context: .
-      target: sync-runtime
-    image: kino-sync:local
-    restart: unless-stopped
-    user: "10001:10001"
-    depends_on:
-      kino:
-        condition: service_healthy
-    environment:
+      KINO_SYNC_OVERRIDES: ${KINO_SYNC_OVERRIDES:-}
       KINO_SYNC_INTERVAL: ${KINO_SYNC_INTERVAL:-24h}
       MOVIEPILOT_URL: ${MOVIEPILOT_URL:?set MOVIEPILOT_URL}
       MOVIEPILOT_TOKEN_FILE: /run/secrets/moviepilot_token
-    command:
-      - -watch=/sync
-      - -database=/data/kino.sqlite
-      - -views=/media
-      - -previous=${KINO_POSTER_CACHE:-/data/poster-cache}
-      - -overrides=${KINO_SYNC_OVERRIDES:-}
     volumes:
-      - kino-data:/data:ro
       - kino-sync-state:/sync
-      - "${KINO_MEDIA_ROOT:-./media}:/media:ro"
       - type: bind
         source: ${MOVIEPILOT_TOKEN_FILE:?set MOVIEPILOT_TOKEN_FILE to a private file outside the build context}
         target: /run/secrets/moviepilot_token
         read_only: true
         bind:
           create_host_path: false
-    read_only: true
     tmpfs:
       - /tmp:size=64m,mode=1777
-    cap_drop:
-      - ALL
-    security_opt:
-      - no-new-privileges:true
 
 volumes:
   kino-sync-state:

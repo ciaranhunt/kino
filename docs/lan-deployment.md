@@ -32,7 +32,7 @@ docker compose -f compose.yaml -f compose.hw.yaml up -d --build
 
 ## 只读私有媒体视图
 
-当媒体目录属主与容器 UID `10001` 不一致时，可在主机使用 `scripts/run-readonly.sh` 创建只读 bindfs 视图。脚本要求设置 `MOVIES_ROOT` 和 `SERIES_ROOT`；不要把真实路径提交到仓库。生产环境由管理员在受限 shell 中启动，确认视图只读、容器移除全部 Linux 能力，并且不向服务容器传入 MoviePilot 令牌。
+当媒体目录属主与容器 UID `10001` 不一致时，可在主机使用 `scripts/run-readonly.sh` 创建只读 bindfs 视图。脚本要求设置 `MOVIES_ROOT` 和 `SERIES_ROOT`；不要把真实路径提交到仓库。生产环境由管理员在受限 shell 中启动，确认视图只读、容器移除全部 Linux 能力，并将 MoviePilot 令牌文件与媒体目录隔离。
 
 `deploy/views` 是视图脚本的模板，读取：
 
@@ -43,45 +43,23 @@ docker compose -f compose.yaml -f compose.hw.yaml up -d --build
 
 ## MoviePilot 自动同步
 
-使用 `compose.sync.yaml` 启用独立的 `kino-sync`。在私有环境文件中配置 `MOVIEPILOT_URL`、`MOVIEPILOT_TOKEN_FILE`（宿主机上的 `0600` 文件，只读挂载给同步进程）和现有缓存的容器内路径 `KINO_POSTER_CACHE`。已有人工锁定时，设置 `KINO_SYNC_OVERRIDES` 指向数据卷内、同步进程可读的私有 JSON 文件。两个容器都以 UID 10001 运行，媒体挂载只读。令牌只传给同步容器。
+`compose.sync.yaml` 为同一个 `kino` 服务启用进程内后台任务。默认部署关闭同步。启用前在私有环境文件设置以下变量。
+
+- `MOVIEPILOT_URL` 使用 HTTPS 源站地址。仅在同一网络命名空间的回环地址允许 HTTP。桥接容器的 `127.0.0.1` 指向自身。
+- `MOVIEPILOT_TOKEN_FILE` 指向构建目录外的私有普通文件，属主 UID 10001，权限 `0600`，只读挂载到 `/run/secrets/moviepilot_token`。每轮重新读取。令牌值不得进入环境变量、镜像、命令行或日志。
+- `KINO_POSTER_CACHE` 指向原始缓存，`KINO_SYNC_OVERRIDES` 可指定数据卷内的私有人工锁定 JSON。`KINO_SYNC_INTERVAL` 默认 `24h`。
 
 ```sh
 docker compose -f compose.yaml -f compose.sync.yaml up -d --build
 ```
 
-同步进程启动后执行一次，之后按上次执行结束起算的 `KINO_SYNC_INTERVAL` 定时执行，默认 `24h`。管理页的「立即同步」使用同一个任务。管理员可通过 `GET /api/v1/sync` 查看状态，用带 CSRF 校验的 `POST /api/v1/sync` 触发同步。已排队或执行中的任务返回 HTTP 409。
+只启动一个 Kino 容器。同步任务只向配置的 MoviePilot 源站发送识别、搜索、详情及分季信息的 GET 请求，禁用代理和重定向。图片请求不携带令牌。优先使用仅允许上述操作的只读身份。部分 MoviePilot 版本的固定 API 密钥绑定超级用户，应用内的请求限制无法降低密钥本身的权限。主进程与其子进程共享 UID，能读取挂载文件。启用前须核对凭据权限和信任边界，使用独立只读媒体视图，避免将其他服务的配置或凭据目录挂入容器。
 
-两端共用独立数据卷挂载的 `KINO_SYNC_DIR`，示例为 `/sync`。首次成功前继续读取 `KINO_POSTER_CACHE`。同步在独立目录生成并校验新缓存，原子替换 `status.json` 中的版本指针。失败时继续读取原版本。后续切换无需重启 Kino。请为当前版本、上一版和暂存目录预留空间，并保留初始缓存。
+启动后立即同步，成功后从结束时刻起计算下一次间隔。失败保留上一版，最多等 5 分钟重试。管理员通过 `GET /api/v1/sync` 查询，带 CSRF 校验的 `POST /api/v1/sync` 或管理页「立即同步」触发。已排队或执行中返回 HTTP 409。入库通知合并为一次待同步任务，运行中有新入库则结束后补跑一次。关机取消请求和图片转换，等待后台任务退出，重启恢复未完成工作。
 
-首次部署后，先在管理页确认同步结果，再在同一播放会话中跨一次同步连续取流，检查海报和简介是否更新。回滚时停止同步进程，恢复原服务配置和原缓存路径。
+同步使用独立只读 SQLite 连接。`/sync` 持久卷由文件锁保护，保存暂存目录、当前版本和上一版。校验通过后原子替换 `status.json`，海报与简介同时切换。首次成功前使用 `KINO_POSTER_CACHE`。预留三版缓存空间。首次部署应检查管理页状态，并在同一播放会话中跨一次同步连续取流。
 
-## MoviePilot 离线同步
-
-独立的 `kino-sync` 工具只读访问 MoviePilot V3 的媒体元数据和图片接口，不依赖 Emby 数据库，也不把令牌传给常驻的 Kino 服务。来源、令牌和视图目录从环境读取：
-
-```sh
-export MOVIEPILOT_URL='https://moviepilot.example.com'
-export MOVIEPILOT_TOKEN='<从本地密钥管理工具读取>'
-export KINO_VIEWS_DIR='/path/to/read-only-views'
-```
-
-构建离线工具：
-
-```sh
-go build -o /tmp/kino-sync ./cmd/kino-sync
-```
-
-先暂存并人工核对，再发布到一个**全新的**版本目录：
-
-```sh
-/tmp/kino-sync -database /path/to/kino.sqlite -views "$KINO_VIEWS_DIR" \
-  -stage /tmp/kino-sync-preview
-/tmp/kino-sync -database /path/to/kino.sqlite -views "$KINO_VIEWS_DIR" \
-  -stage /tmp/kino-sync-verified -previous /tmp/kino-sync-preview \
-  -apply /path/to/poster-cache/<new-version>
-```
-
-不要把未经验证的暂存目录挂入服务。`-apply` 拒绝覆盖已有目录；发布完成后在容器配置中更新 `KINO_POSTER_CACHE` 为新目录并重启。
+从双容器升级时先停止旧同步容器，再停止 Kino 和只读挂载。备份数据卷、同步卷、私有配置与容器参数，保留旧容器和镜像。沿用原 `/sync` 卷和人工锁定文件。由 systemd 先挂载 bindfs 再启动单容器，关闭容器的独立自动重启，避免绕过挂载步骤。回滚时先停止新容器，按需恢复备份，再由 systemd 启动旧 Kino，确认健康及只读挂载后启动原同步容器。任何时刻只允许一个缓存写入者。
 
 ## 外挂字幕与多音轨
 

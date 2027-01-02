@@ -1,7 +1,8 @@
-package main
+package moviepilot
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
@@ -33,8 +34,8 @@ func readOverrides(path string) ([]byte, error) {
 
 // A scan or an administrator edit can race with a long download. Reject the
 // staged version if its inputs have changed since matching started.
-func checkInputs(db *sql.DB, items []*entry, overrides string, lockData []byte) error {
-	current, err := catalog(db)
+func checkInputs(ctx context.Context, db *sql.DB, items []*entry, overrides string, lockData []byte) error {
+	current, err := catalog(ctx, db)
 	if err != nil || len(current) != len(items) {
 		return errors.New("catalog changed during sync")
 	}
@@ -107,7 +108,7 @@ func (config options) artworkSource(previous, name, address string) string {
 	fingerprint := images.previous[name]
 	if address != "" {
 		fingerprint = fmt.Sprintf("%x", sha256.Sum256([]byte(address)))
-		if config.refresh || images.previous[name] != fingerprint {
+		if images.previous[name] != fingerprint {
 			previous = ""
 		}
 	}
@@ -117,7 +118,7 @@ func (config options) artworkSource(previous, name, address string) string {
 	return previous
 }
 
-func (images *artwork) validate(stage string, items []*entry, libraries map[string][]string) error {
+func (images *artwork) validate(ctx context.Context, stage string, items []*entry, libraries map[string][]string) error {
 	manifest, err := json.Marshal(images.current)
 	if err != nil {
 		return err
@@ -147,6 +148,9 @@ func (images *artwork) validate(stage string, items []*entry, libraries map[stri
 		return errors.New("incomplete staged cache")
 	}
 	for _, file := range files {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		name := file.Name()
 		want, ok := expected[name]
 		info, err := file.Info()

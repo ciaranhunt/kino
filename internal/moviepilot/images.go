@@ -1,4 +1,4 @@
-package main
+package moviepilot
 
 import (
 	"bytes"
@@ -72,8 +72,8 @@ func validJPEG(data []byte) bool {
 	return err == nil
 }
 
-func imageCommand(input []byte, command string, args ...string) []byte {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+func imageCommand(parent context.Context, input []byte, command string, args ...string) []byte {
+	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
 	defer cancel()
 	process := exec.CommandContext(ctx, command, args...)
 	process.Env = []string{"PATH=" + os.Getenv("PATH"), "MAGICK_THREAD_LIMIT=1"}
@@ -89,7 +89,7 @@ func (api *client) download(address string) []byte {
 	if !allowedImage.MatchString(address) {
 		return nil
 	}
-	request, err := http.NewRequest(http.MethodGet, address, nil)
+	request, err := http.NewRequestWithContext(api.ctx, http.MethodGet, address, nil)
 	if err != nil {
 		return nil
 	}
@@ -120,7 +120,7 @@ func (api *client) download(address string) []byte {
 	default:
 		return nil
 	}
-	return imageCommand(data, "convert", "-limit", "area", "24MP", "-limit", "disk", "0", codec+":-", "-thumbnail", "1920x1920>", "-strip", "-quality", "90", "jpeg:-")
+	return imageCommand(api.ctx, data, "convert", "-limit", "area", "24MP", "-limit", "disk", "0", codec+":-", "-thumbnail", "1920x1920>", "-strip", "-quality", "90", "jpeg:-")
 }
 
 func previousImage(previous, name string) []byte {
@@ -150,12 +150,12 @@ func (api *client) saveImage(stage, previous, name, address string) error {
 	return os.WriteFile(filepath.Join(stage, name), data, 0600)
 }
 
-func cover(stage, library string, ids []string) error {
+func cover(ctx context.Context, stage, library string, ids []string) error {
 	tiles := make([]string, 3)
 	for index := range tiles {
 		tiles[index] = filepath.Join(stage, ids[index%len(ids)]+".poster")
 	}
-	data := imageCommand(nil, "montage", append(tiles, "-tile", "3x1", "-geometry", "320x540+0+0", "-background", "#10151d", "-strip", "jpeg:-")...)
+	data := imageCommand(ctx, nil, "montage", append(tiles, "-tile", "3x1", "-geometry", "320x540+0+0", "-background", "#10151d", "-strip", "jpeg:-")...)
 	if len(data) == 0 {
 		return errors.New("library cover failed")
 	}

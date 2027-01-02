@@ -1,4 +1,4 @@
-package main
+package moviepilot
 
 import (
 	"bytes"
@@ -17,7 +17,7 @@ import (
 
 func TestFailedLockNeverPublishes(t *testing.T) {
 	root := t.TempDir()
-	config := options{database: filepath.Join(root, "kino.sqlite"), stage: filepath.Join(root, "stage"), apply: filepath.Join(root, "new"), overrides: filepath.Join(root, "locks.json")}
+	config := options{database: filepath.Join(root, "kino.sqlite"), stage: filepath.Join(root, "stage"), overrides: filepath.Join(root, "locks.json")}
 	db, err := sql.Open("sqlite", config.database)
 	if err != nil {
 		t.Fatal(err)
@@ -38,8 +38,8 @@ func TestFailedLockNeverPublishes(t *testing.T) {
 	if err := api.run(config); err == nil {
 		t.Fatal("accepted wrong title")
 	}
-	if _, err := os.Stat(config.apply); !os.IsNotExist(err) {
-		t.Fatal("published a partial version")
+	if _, err := os.Stat(filepath.Join(config.stage, testID+".json")); !os.IsNotExist(err) {
+		t.Fatal("staged invalid metadata")
 	}
 }
 
@@ -63,7 +63,7 @@ func fixture(t *testing.T, routes ...string) *client {
 			t.Error("expected further requests")
 		}
 	})
-	api, err := newClient(server.URL, "private-test-key")
+	api, err := newClient(t.Context(), server.URL, "private-test-key")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -154,12 +154,15 @@ func (handler transport) RoundTrip(request *http.Request) (*http.Response, error
 
 func TestCredentialBoundary(t *testing.T) {
 	for _, address := range []string{"http://remote.test", "https://user@remote.test", "https://remote.test?token=x"} {
-		if _, err := newClient(address, "key"); err == nil {
+		if _, err := newClient(t.Context(), address, "key"); err == nil {
 			t.Fatal("unsafe address")
 		}
 	}
 	api := fixture(t)
 	requests := 0
+	if err := api.get("system/setting/MediaServers", nil, new(info)); err == nil {
+		t.Fatal("accepted administrative route")
+	}
 	api.http.Transport = transport(func(request *http.Request) (*http.Response, error) {
 		requests++
 		if request.URL.Hostname() == "image.tmdb.org" && request.Header.Get("X-API-KEY") != "" {
@@ -180,10 +183,10 @@ func TestCredentialBoundary(t *testing.T) {
 	}
 }
 
-func TestStagingAndPublication(t *testing.T) {
+func TestStaging(t *testing.T) {
 	root := t.TempDir()
 	stage := t.TempDir()
-	destination := filepath.Join(root, "version")
+
 	api := fixture(t)
 	var data bytes.Buffer
 	if err := jpeg.Encode(&data, image.NewGray(image.Rect(0, 0, 2, 2)), nil); err != nil {
@@ -195,22 +198,13 @@ func TestStagingAndPublication(t *testing.T) {
 	if err := api.saveImage(stage, root, "test.poster", ""); err != nil {
 		t.Fatal(err)
 	}
-	if exists(destination, "test.poster") {
-		t.Fatal("stage published automatically")
-	}
-	if err := publish(stage, destination); err != nil {
-		t.Fatal(err)
-	}
-	if err := publish(stage, destination); err == nil {
-		t.Fatal("overwrote existing cache")
-	}
 	if err := os.WriteFile(filepath.Join(root, "test.poster"), []byte("bad"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err := api.saveImage(stage, root, "test.poster", ""); err == nil {
 		t.Fatal("invalid cache accepted")
 	}
-	published, err := os.ReadFile(filepath.Join(destination, "test.poster"))
+	published, err := os.ReadFile(filepath.Join(stage, "test.poster"))
 	if err != nil || !bytes.Equal(published, data.Bytes()) {
 		t.Fatal("published version changed")
 	}

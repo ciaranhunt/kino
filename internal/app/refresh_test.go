@@ -193,6 +193,21 @@ func TestRefreshQueueRecoveryAndPlayback(t *testing.T) {
 	if status, err := autosync.Read(syncDir); err != nil || status.State != "queued" {
 		t.Fatal(status, err)
 	}
+	checkMaintenance := func(want int) {
+		t.Helper()
+		if err := queueAuthorizedLibraries(ctx, store.DB); err != nil {
+			t.Fatal(err)
+		}
+		var pending int
+		if err := store.DB.QueryRow(`SELECT count(*) FROM refresh_queue`).Scan(&pending); err != nil || pending != want {
+			t.Fatal(pending, err)
+		}
+	}
+	checkMaintenance(0)
+	if _, err := store.DB.Exec(`UPDATE scans SET finished_at=datetime('now','-25 hours') WHERE status='completed'`); err != nil {
+		t.Fatal(err)
+	}
+	checkMaintenance(1)
 	if err := os.Remove(movie); err != nil {
 		t.Fatal(err)
 	}

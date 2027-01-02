@@ -59,7 +59,9 @@ func QueueRefreshForKey(ctx context.Context, db *sql.DB, keyID string, libraryID
 }
 
 func queueAuthorizedLibraries(ctx context.Context, db *sql.DB) error {
-	rows, err := db.QueryContext(ctx, `SELECT DISTINCT library_id FROM refresh_key_libraries`)
+	rows, err := db.QueryContext(ctx, `SELECT DISTINCT g.library_id FROM refresh_key_libraries g
+		WHERE NOT EXISTS (SELECT 1 FROM scans s WHERE s.library_id=g.library_id
+		AND s.status='completed' AND julianday(s.finished_at)>julianday('now','-1 day'))`)
 	if err != nil {
 		return err
 	}
@@ -89,7 +91,7 @@ func (s ScanService) WatchRefresh(ctx context.Context) {
 			if err := queueAuthorizedLibraries(ctx, s.DB); err != nil {
 				slog.Error("queue authorized libraries", "error", err)
 			} else {
-				nextMaintenance = time.Now().Add(24 * time.Hour)
+				nextMaintenance = time.Now().Add(time.Minute)
 			}
 		}
 		if err := s.runDueRefreshes(ctx); err != nil && ctx.Err() == nil {

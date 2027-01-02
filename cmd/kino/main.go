@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	"kino/internal/config"
 	"kino/internal/httpapi/emby"
 	"kino/internal/httpapi/v1"
+	"kino/internal/moviepilot"
 	"kino/internal/store/sqlite"
 	"kino/internal/transcode"
 	"kino/internal/web"
@@ -83,14 +85,14 @@ func run() error {
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	refreshDone := make(chan struct{})
-	go func() {
-		defer close(refreshDone)
+	var background sync.WaitGroup
+	background.Go(func() {
 		(app.ScanService{DB: store.DB}).WatchRefresh(ctx)
-	}()
+	})
+	background.Go(func() { moviepilot.Watch(ctx, config.SyncDir(), cfg.DatabasePath) })
 	defer func() {
 		stop()
-		<-refreshDone
+		background.Wait()
 	}()
 	serverErr := make(chan error, 1)
 	go func() {

@@ -210,3 +210,21 @@ func TestScheduledAndUnsafePaths(t *testing.T) {
 		t.Fatal("unsafe directory accepted")
 	}
 }
+
+func TestFailedSyncRetriesWithoutManualRequest(t *testing.T) {
+	dir := t.TempDir()
+	ctx, stop := context.WithTimeout(t.Context(), 3*time.Second)
+	defer stop()
+	runs := 0
+	err := Watch(ctx, dir, 10*time.Millisecond, func(stage, previous string) error {
+		runs++
+		if runs == 1 {
+			return errors.New("transient failure")
+		}
+		stop()
+		return os.Mkdir(stage, 0700)
+	})
+	if err != nil || runs != 2 || Current(dir, "") == "" {
+		t.Fatal(runs, err)
+	}
+}

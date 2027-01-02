@@ -99,7 +99,7 @@ docker compose -f compose.yaml -f compose.hw.yaml up -d --build
 
 ## 验证与运维
 
-MoviePilot 联动使用独立的 Go 工具 `go build -o /tmp/kino-sync ./cmd/kino-sync`，不依赖 Emby 数据库。它从环境读取 `MOVIEPILOT_URL` 和 `MOVIEPILOT_TOKEN`，只读查询元数据，默认只暂存。通过 `-apply` 发布新版本，Kino 通过 `KINO_POSTER_CACHE` 离线读取。构建、人工锁定、备份与切换见[局域网部署](docs/lan-deployment.md)。不要向常驻服务传入 MoviePilot 令牌。
+Kino 主进程可在后台只读查询 MoviePilot，按日、手动或入库后同步元数据和图片。使用 `compose.sync.yaml` 为同一容器配置只读凭据文件及持久缓存。同步失败时继续使用上一版。配置、权限边界和双容器升级回滚步骤见[局域网部署](docs/lan-deployment.md)。
 
 ```sh
 go test ./...

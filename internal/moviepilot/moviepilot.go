@@ -1,6 +1,7 @@
-package main
+package moviepilot
 
 import (
+	"context"
 	"encoding/json"
 	"encoding/xml"
 	"errors"
@@ -20,14 +21,15 @@ import (
 )
 
 type client struct {
+	ctx         context.Context
 	base, token string
 	http        *http.Client
 }
 
-func newClient(address, token string) (*client, error) {
+func newClient(ctx context.Context, address, token string) (*client, error) {
 	endpoint, err := url.Parse(address)
 	if err != nil || endpoint.Hostname() == "" || endpoint.User != nil || endpoint.RawQuery != "" || endpoint.ForceQuery || endpoint.Fragment != "" || strings.Trim(endpoint.Path, "/") != "" || strings.TrimSpace(token) == "" {
-		return nil, errors.New("set MOVIEPILOT_URL (HTTPS or loopback HTTP origin) and MOVIEPILOT_TOKEN")
+		return nil, errors.New("set MOVIEPILOT_URL (HTTPS or loopback HTTP origin) and a private token file")
 	}
 	local := net.ParseIP(endpoint.Hostname()).IsLoopback() || endpoint.Hostname() == "localhost"
 	if endpoint.Scheme != "https" && !(endpoint.Scheme == "http" && local) {
@@ -35,11 +37,14 @@ func newClient(address, token string) (*client, error) {
 	}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil
-	return &client{strings.TrimRight(address, "/") + "/api/v1/", token, &http.Client{Transport: transport, Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
+	return &client{ctx, strings.TrimRight(address, "/") + "/api/v1/", token, &http.Client{Transport: transport, Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
 }
 
 func (api *client) get(route string, query url.Values, output any) error {
-	request, err := http.NewRequest(http.MethodGet, api.base+route+"?"+query.Encode(), nil)
+	if !metadataRoute.MatchString(route) {
+		return errors.New("unsupported MoviePilot route")
+	}
+	request, err := http.NewRequestWithContext(api.ctx, http.MethodGet, api.base+route+"?"+query.Encode(), nil)
 	if err != nil {
 		return errors.New("invalid MoviePilot request")
 	}
@@ -62,6 +67,8 @@ func (api *client) get(route string, query url.Values, output any) error {
 	}
 	return nil
 }
+
+var metadataRoute = regexp.MustCompile(`^(media/(recognize2|search|[0-9]+|tt[0-9]+)|tmdb/[0-9]+/[0-9]+)$`)
 
 type item struct {
 	ID, Library, Kind, Title string

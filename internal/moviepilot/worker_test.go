@@ -1,4 +1,4 @@
-package main
+package moviepilot
 
 import (
 	"context"
@@ -13,16 +13,25 @@ import (
 	"kino/internal/autosync"
 )
 
-func TestWatchRejectsInvalidOptions(t *testing.T) {
-	for _, config := range []options{{}, {database: "db", stage: "stage"}, {database: "db", apply: "publish"}} {
-		if err := runWatch(config, t.TempDir(), "1h"); err == nil {
-			t.Fatal("accepted incompatible options")
-		}
+func TestPrivateTokenFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(path, []byte("private-test-key\n"), 0600); err != nil {
+		t.Fatal(err)
 	}
-	for _, duration := range []string{"0s", "-1m", "bad"} {
-		if err := runWatch(options{database: "db"}, t.TempDir(), duration); err == nil {
-			t.Fatal("accepted invalid interval", duration)
-		}
+	if value, err := readToken(path); err != nil || value != "private-test-key" {
+		t.Fatal("failed to read private token")
+	}
+	if err := os.Symlink(path, path+".link"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readToken(path + ".link"); err == nil {
+		t.Fatal("accepted symlink")
+	}
+	if err := os.Chmod(path, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readToken(path); err == nil {
+		t.Fatal("accepted public file")
 	}
 }
 

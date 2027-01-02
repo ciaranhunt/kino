@@ -206,6 +206,9 @@ func Watch(ctx context.Context, dir string, interval time.Duration, build func(s
 				}
 			}
 			next = time.Now().Add(interval)
+			if err != nil {
+				next = time.Now().Add(min(interval, 5*time.Minute))
+			}
 		}
 		select {
 		case <-ctx.Done():

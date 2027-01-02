@@ -1,10 +1,10 @@
-package main
+package moviepilot
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"net/url"
 	"os"
@@ -12,7 +12,6 @@ import (
 	"regexp"
 	"strings"
 	"sync"
-	"sync/atomic"
 
 	_ "modernc.org/sqlite"
 )
@@ -47,41 +46,8 @@ func (record metadata) reusable(previous, id string) bool {
 }
 
 type options struct {
-	database, stage, views, overrides, previous, apply string
-	images                                             *artwork
-	refresh                                            bool
-}
-
-func main() {
-	var config options
-	flag.StringVar(&config.database, "database", "", "read-only Kino SQLite file")
-	flag.StringVar(&config.stage, "stage", "", "new private staging directory")
-	flag.StringVar(&config.views, "views", os.Getenv("KINO_VIEWS_DIR"), "read-only movies and series views")
-	flag.StringVar(&config.overrides, "overrides", "", "private JSON locks by Kino ID")
-	flag.StringVar(&config.previous, "previous", "", "reuse validated artwork for identical matches on the same index")
-	flag.StringVar(&config.apply, "apply", "", "publish to a NEW versioned cache directory after staging")
-	auto := flag.Bool("auto", false, "sync at startup and on schedule or request using KINO_SYNC_DIR and KINO_POSTER_CACHE")
-	watch := flag.String("watch", "", "sync directory for startup, scheduled and manual requests")
-	interval := flag.String("interval", os.Getenv("KINO_SYNC_INTERVAL"), "auto sync interval (default 24h)")
-	flag.Parse()
-	var err error
-	if *auto && *watch != "" {
-		err = errors.New("choose only one of -auto and -watch")
-	} else if *auto {
-		err = runAuto(config, *interval)
-	} else if *watch != "" {
-		err = runWatch(config, *watch, *interval)
-	} else {
-		api, clientErr := newClient(os.Getenv("MOVIEPILOT_URL"), os.Getenv("MOVIEPILOT_TOKEN"))
-		err = clientErr
-		if err == nil {
-			err = api.run(config)
-		}
-	}
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "kino-sync:", err)
-		os.Exit(1)
-	}
+	database, stage, views, overrides, previous string
+	images                                      *artwork
 }
 
 type entry struct {
@@ -91,8 +57,8 @@ type entry struct {
 	previous       string
 }
 
-func catalog(db *sql.DB) ([]*entry, error) {
-	rows, err := db.Query(`WITH paths AS (
+func catalog(ctx context.Context, db *sql.DB) ([]*entry, error) {
+	rows, err := db.QueryContext(ctx, `WITH paths AS (
  SELECT coalesce(s.parent_id,m.id) AS top,min(f.relative_path) AS video
  FROM media_files f JOIN media_items m ON f.media_item_id=m.id LEFT JOIN media_items s ON m.parent_id=s.id GROUP BY 1)
  SELECT t.id,t.library_id,t.kind,t.title,coalesce(t.year,0),l.root_path,coalesce(paths.video,'')
@@ -119,7 +85,7 @@ func catalog(db *sql.DB) ([]*entry, error) {
 	return items, rows.Err()
 }
 
-func parallel[Value any](limit int, values []Value, work func(Value) error) error {
+func parallel[Value any](ctx context.Context, limit int, values []Value, work func(Value) error) error {
 	jobs := make(chan Value)
 	var workers sync.WaitGroup
 	var first error
@@ -127,23 +93,31 @@ func parallel[Value any](limit int, values []Value, work func(Value) error) erro
 	for range limit {
 		workers.Go(func() {
 			for value := range jobs {
+				if ctx.Err() != nil {
+					return
+				}
 				if err := work(value); err != nil {
 					once.Do(func() { first = err })
 				}
 			}
 		})
 	}
+send:
 	for _, value := range values {
-		jobs <- value
+		select {
+		case jobs <- value:
+		case <-ctx.Done():
+			break send
+		}
 	}
 	close(jobs)
 	workers.Wait()
-	return first
+	return errors.Join(first, ctx.Err())
 }
 
 func (api *client) run(config options) error {
 	if config.database == "" || config.stage == "" {
-		return errors.New("-database and -stage required")
+		return errors.New("database and stage required")
 	}
 	path, err := filepath.Abs(config.database)
 	if err != nil {
@@ -154,7 +128,8 @@ func (api *client) run(config options) error {
 		return err
 	}
 	defer db.Close()
-	items, err := catalog(db)
+	db.SetMaxOpenConns(1)
+	items, err := catalog(api.ctx, db)
 	if err != nil {
 		return err
 	}
@@ -175,11 +150,9 @@ func (api *client) run(config options) error {
 			}
 		}
 	}
-	if config.images != nil {
-		config.images, err = checkPrevious(config.previous, locks)
-		if err != nil {
-			return err
-		}
+	config.images, err = checkPrevious(config.previous, locks)
+	if err != nil {
+		return err
 	}
 	stage, err := filepath.Abs(config.stage)
 	if err != nil {
@@ -188,7 +161,7 @@ func (api *client) run(config options) error {
 	if err = os.Mkdir(stage, 0700); err != nil {
 		return err
 	}
-	err = parallel(4, items, func(row *entry) error {
+	err = parallel(api.ctx, 4, items, func(row *entry) error {
 		var lock *override
 		var ids map[string]string
 		if value, ok := locks[row.ID]; ok {
@@ -240,38 +213,21 @@ func (api *client) run(config options) error {
 		return err
 	}
 	libraries := map[string][]string{}
-	counts := map[string]int{}
 	for _, row := range items {
 		libraries[row.Library] = append(libraries[row.Library], row.ID)
-		counts[row.record.Method]++
-		counts[row.Kind]++
-		if row.record.Overview != "" {
-			counts["overview"]++
-		}
-		if exists(stage, row.ID+".backdrop") {
-			counts["backdrop"]++
-		}
 	}
 	for library, ids := range libraries {
-		if err := cover(stage, library, ids); err != nil {
+		if err := cover(api.ctx, stage, library, ids); err != nil {
 			return err
 		}
 	}
-	fmt.Printf("matched=%d libraries=%d %v\n", len(items), len(libraries), counts)
 	if err := api.episodes(db, index, stage, config); err != nil {
 		return err
 	}
-	if config.images != nil {
-		if err := config.images.validate(stage, items, libraries); err != nil {
-			return err
-		}
-		return checkInputs(db, items, config.overrides, lockData)
+	if err := config.images.validate(api.ctx, stage, items, libraries); err != nil {
+		return err
 	}
-	if config.apply != "" {
-		return publish(stage, config.apply)
-	}
-	fmt.Println("stage only; live cache unchanged")
-	return nil
+	return checkInputs(api.ctx, db, items, config.overrides, lockData)
 }
 
 func exists(root, name string) bool {
@@ -283,7 +239,7 @@ func exists(root, name string) bool {
 }
 
 func (api *client) episodes(db *sql.DB, index map[string]*entry, stage string, config options) error {
-	rows, err := db.Query(`SELECT e.id,p.parent_id,p.season_number,e.episode_number FROM media_items e JOIN media_items p ON p.id=e.parent_id AND p.library_id=e.library_id JOIN media_items g ON g.id=p.parent_id AND g.library_id=e.library_id WHERE e.kind='episode' AND p.kind='season' AND g.kind='series' AND e.season_number=p.season_number AND e.episode_number IS NOT NULL`)
+	rows, err := db.QueryContext(api.ctx, `SELECT e.id,p.parent_id,p.season_number,e.episode_number FROM media_items e JOIN media_items p ON p.id=e.parent_id AND p.library_id=e.library_id JOIN media_items g ON g.id=p.parent_id AND g.library_id=e.library_id WHERE e.kind='episode' AND p.kind='season' AND g.kind='series' AND e.season_number=p.season_number AND e.episode_number IS NOT NULL`)
 	if err != nil {
 		return err
 	}
@@ -298,7 +254,7 @@ func (api *client) episodes(db *sql.DB, index map[string]*entry, stage string, c
 	}
 	groups := map[seasonKey][]episode{}
 	var seasons []seasonKey
-	total := 0
+
 	for rows.Next() {
 		var series string
 		var key seasonKey
@@ -306,7 +262,7 @@ func (api *client) episodes(db *sql.DB, index map[string]*entry, stage string, c
 		if err := rows.Scan(&part.id, &series, &key.season, &part.number); err != nil {
 			return err
 		}
-		total++
+
 		if !kinoID.MatchString(part.id) || index[series] == nil {
 			return errors.New("invalid episode")
 		}
@@ -326,7 +282,7 @@ func (api *client) episodes(db *sql.DB, index map[string]*entry, stage string, c
 	}
 	var tasks []episode
 	var mutex sync.Mutex
-	err = parallel(4, seasons, func(key seasonKey) error {
+	err = parallel(api.ctx, 4, seasons, func(key seasonKey) error {
 		paths, err := api.stills(key.provider, key.season)
 		if err != nil {
 			return err
@@ -343,8 +299,8 @@ func (api *client) episodes(db *sql.DB, index map[string]*entry, stage string, c
 	if err != nil {
 		return err
 	}
-	var cached atomic.Int64
-	err = parallel(8, tasks, func(part episode) error {
+
+	err = parallel(api.ctx, 8, tasks, func(part episode) error {
 		name := part.id + ".poster"
 		if part.address == "" {
 			data := previousImage(part.previous, name)
@@ -358,48 +314,9 @@ func (api *client) episodes(db *sql.DB, index map[string]*entry, stage string, c
 		} else if err := api.saveImage(stage, config.artworkSource(part.previous, name, part.address), name, part.address); err != nil {
 			return fmt.Errorf("%s still: %w", part.id, err)
 		}
-		cached.Add(1)
+
 		return nil
 	})
-	fmt.Printf("episodes=%d seasons=%d cached=%d\n", total, len(seasons), cached.Load())
-	return err
-}
 
-func publish(stage, destination string) error {
-	if _, err := os.Lstat(destination); !errors.Is(err, os.ErrNotExist) {
-		return errors.New("apply requires a new versioned directory")
-	}
-	pending, err := os.MkdirTemp(filepath.Dir(destination), ".kino-pending-")
-	if err != nil {
-		return err
-	}
-	defer os.RemoveAll(pending)
-	files, err := os.ReadDir(stage)
-	if err != nil {
-		return err
-	}
-	for _, file := range files {
-		if !file.Type().IsRegular() {
-			return errors.New("unexpected staging entry")
-		}
-		data, err := os.ReadFile(filepath.Join(stage, file.Name()))
-		if err != nil {
-			return err
-		}
-		path := filepath.Join(pending, file.Name())
-		if err = os.WriteFile(path, data, 0600); err != nil {
-			return err
-		}
-		if os.Geteuid() == 0 {
-			if err = os.Chown(path, 10001, 10001); err != nil {
-				return err
-			}
-		}
-	}
-	if os.Geteuid() == 0 {
-		if err = os.Chown(pending, 10001, 10001); err != nil {
-			return err
-		}
-	}
-	return os.Rename(pending, destination)
+	return err
 }

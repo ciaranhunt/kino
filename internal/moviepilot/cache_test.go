@@ -1,4 +1,4 @@
-package main
+package moviepilot
 
 import (
 	"bytes"
@@ -155,106 +155,91 @@ func TestWatchImageRefreshAndValidation(t *testing.T) {
 func TestEpisodePosterOmission(t *testing.T) {
 	const first = "k_cccccccccccccccccccccccccc.poster"
 	const second = "k_dddddddddddddddddddddddddd.poster"
-	for _, mode := range []string{"auto", "watch"} {
-		t.Run(mode, func(t *testing.T) {
-			config := seriesFixture(t)
-			api := fixture(t)
-			images := map[string][]byte{}
-			for index, name := range []string{"show", "first", "second", "changed"} {
-				var data bytes.Buffer
-				if err := jpeg.Encode(&data, image.NewGray(image.Rect(0, 0, index+2, 2)), nil); err != nil {
-					t.Fatal(err)
-				}
-				images[name+".jpg"] = data.Bytes()
-			}
-			provider := "12"
-			stills := `[{"season_number":1,"episode_number":1,"still_path":"/first.jpg"},{"season_number":1,"episode_number":2,"still_path":"/second.jpg"}]`
-			api.http.Transport = transport(func(request *http.Request) (*http.Response, error) {
-				var body []byte
-				switch request.URL.Path {
-				case "/api/v1/media/recognize2":
-					body = fmt.Appendf(nil, `{"success":true,"data":{"media_info":{"type":"电视剧","year":"2025","title":"Example","media_source":"themoviedb","media_id":"%s","tmdb_id":%s,"poster_path":"https://image.tmdb.org/t/p/original/show.jpg"}}}`, provider, provider)
-				case "/api/v1/tmdb/" + provider + "/1":
-					body = fmt.Appendf(nil, `{"success":true,"data":%s}`, stills)
-				default:
-					body = images[filepath.Base(request.URL.Path)]
-				}
-				return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(body))}, nil
-			})
-			w := testAuto(t)
-			w.config, w.sync = config, api.run
-			publish := func() string {
-				t.Helper()
-				if mode == "auto" {
-					if err := w.runOnce(); err != nil {
-						t.Fatal(err)
-					}
-					checkAutoStatus(t, w, "success")
-					active, err := currentCache(w.cache)
-					if err != nil {
-						t.Fatal(err)
-					}
-					return active
-				}
-				ctx, cancel := context.WithCancel(context.Background())
-				defer cancel()
-				err := autosync.Watch(ctx, w.dir, time.Hour, func(stage, previous string) error {
-					defer cancel()
-					config.stage, config.previous = stage, previous
-					return api.run(config)
-				})
-				status, readErr := autosync.Read(w.dir)
-				if err != nil || readErr != nil || status.State != "success" {
-					t.Fatalf("watch status=%+v err=%v read=%v", status, err, readErr)
-				}
-				return autosync.Current(w.dir, "")
-			}
-			manifest := func(dir string) map[string]string {
-				t.Helper()
-				var sources map[string]string
-				if err := json.Unmarshal(testBytes(t, filepath.Join(dir, sourceFile)), &sources); err != nil {
-					t.Fatal(err)
-				}
-				return sources
-			}
-			old := publish()
-			oldSources := manifest(old)
-			oldSecond := testBytes(t, filepath.Join(old, second))
-			stills = `[{"season_number":1,"episode_number":1,"still_path":"/changed.jpg"}]`
-			active := publish()
-			newSources := manifest(active)
-			wantFirst := api.download("https://image.tmdb.org/t/p/original/changed.jpg")
-			if !bytes.Equal(testBytes(t, filepath.Join(active, first)), wantFirst) || bytes.Equal(wantFirst, testBytes(t, filepath.Join(old, first))) ||
-				!bytes.Equal(testBytes(t, filepath.Join(active, second)), oldSecond) || newSources[first] == oldSources[first] ||
-				newSources[second] == "" || newSources[second] != oldSources[second] {
-				t.Fatal("changed or omitted episode artwork did not match its source")
-			}
-			stills = `[]`
-			if err := os.Remove(filepath.Join(active, first)); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(filepath.Join(active, second), []byte("broken"), 0600); err != nil {
-				t.Fatal(err)
-			}
-			checkAbsent := func(dir string) {
-				t.Helper()
-				sources := manifest(dir)
-				for _, name := range []string{first, second} {
-					_, listed := sources[name]
-					if _, err := os.Lstat(filepath.Join(dir, name)); !os.IsNotExist(err) || listed {
-						t.Fatalf("unexpected %s: listed=%v err=%v", name, listed, err)
-					}
-				}
-			}
-			checkAbsent(publish())
-			stills = `[{"season_number":1,"episode_number":2,"still_path":"/second.jpg"}]`
-			if !bytes.Equal(testBytes(t, filepath.Join(publish(), second)), oldSecond) {
-				t.Fatal("failed to restore second episode")
-			}
-			provider, stills = "13", `[]`
-			checkAbsent(publish())
-		})
+
+	config := seriesFixture(t)
+	api := fixture(t)
+	images := map[string][]byte{}
+	for index, name := range []string{"show", "first", "second", "changed"} {
+		var data bytes.Buffer
+		if err := jpeg.Encode(&data, image.NewGray(image.Rect(0, 0, index+2, 2)), nil); err != nil {
+			t.Fatal(err)
+		}
+		images[name+".jpg"] = data.Bytes()
 	}
+	provider := "12"
+	stills := `[{"season_number":1,"episode_number":1,"still_path":"/first.jpg"},{"season_number":1,"episode_number":2,"still_path":"/second.jpg"}]`
+	api.http.Transport = transport(func(request *http.Request) (*http.Response, error) {
+		var body []byte
+		switch request.URL.Path {
+		case "/api/v1/media/recognize2":
+			body = fmt.Appendf(nil, `{"success":true,"data":{"media_info":{"type":"电视剧","year":"2025","title":"Example","media_source":"themoviedb","media_id":"%s","tmdb_id":%s,"poster_path":"https://image.tmdb.org/t/p/original/show.jpg"}}}`, provider, provider)
+		case "/api/v1/tmdb/" + provider + "/1":
+			body = fmt.Appendf(nil, `{"success":true,"data":%s}`, stills)
+		default:
+			body = images[filepath.Base(request.URL.Path)]
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(body))}, nil
+	})
+	dir := t.TempDir()
+	publish := func() string {
+		t.Helper()
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		err := autosync.Watch(ctx, dir, time.Hour, func(stage, previous string) error {
+			defer cancel()
+			config.stage, config.previous = stage, previous
+			return api.run(config)
+		})
+		status, readErr := autosync.Read(dir)
+		if err != nil || readErr != nil || status.State != "success" {
+			t.Fatalf("watch status=%+v err=%v read=%v", status, err, readErr)
+		}
+		return autosync.Current(dir, "")
+	}
+	manifest := func(dir string) map[string]string {
+		t.Helper()
+		var sources map[string]string
+		if err := json.Unmarshal(testBytes(t, filepath.Join(dir, sourceFile)), &sources); err != nil {
+			t.Fatal(err)
+		}
+		return sources
+	}
+	old := publish()
+	oldSources := manifest(old)
+	oldSecond := testBytes(t, filepath.Join(old, second))
+	stills = `[{"season_number":1,"episode_number":1,"still_path":"/changed.jpg"}]`
+	active := publish()
+	newSources := manifest(active)
+	wantFirst := api.download("https://image.tmdb.org/t/p/original/changed.jpg")
+	if !bytes.Equal(testBytes(t, filepath.Join(active, first)), wantFirst) || bytes.Equal(wantFirst, testBytes(t, filepath.Join(old, first))) ||
+		!bytes.Equal(testBytes(t, filepath.Join(active, second)), oldSecond) || newSources[first] == oldSources[first] ||
+		newSources[second] == "" || newSources[second] != oldSources[second] {
+		t.Fatal("changed or omitted episode artwork did not match its source")
+	}
+	stills = `[]`
+	if err := os.Remove(filepath.Join(active, first)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(active, second), []byte("broken"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	checkAbsent := func(dir string) {
+		t.Helper()
+		sources := manifest(dir)
+		for _, name := range []string{first, second} {
+			_, listed := sources[name]
+			if _, err := os.Lstat(filepath.Join(dir, name)); !os.IsNotExist(err) || listed {
+				t.Fatalf("unexpected %s: listed=%v err=%v", name, listed, err)
+			}
+		}
+	}
+	checkAbsent(publish())
+	stills = `[{"season_number":1,"episode_number":2,"still_path":"/second.jpg"}]`
+	if !bytes.Equal(testBytes(t, filepath.Join(publish(), second)), oldSecond) {
+		t.Fatal("failed to restore second episode")
+	}
+	provider, stills = "13", `[]`
+	checkAbsent(publish())
 }
 
 func TestRejectIncompleteStage(t *testing.T) {
@@ -268,13 +253,22 @@ func TestRejectIncompleteStage(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(stage, testID+".json"), data, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := images.validate(stage, []*entry{row}, nil); err == nil {
+	if err := images.validate(t.Context(), stage, []*entry{row}, nil); err == nil {
 		t.Fatal("missing poster accepted")
 	}
 	if err := os.WriteFile(filepath.Join(stage, testID+".poster"), []byte("broken"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := images.validate(stage, []*entry{row}, nil); err == nil {
+	if err := images.validate(t.Context(), stage, []*entry{row}, nil); err == nil {
 		t.Fatal("invalid JPEG accepted")
 	}
+}
+
+func testBytes(t *testing.T, path string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
 }

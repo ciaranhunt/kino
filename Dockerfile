@@ -12,43 +12,13 @@ COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
 
-FROM build AS sync-build
-RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/kino-sync ./cmd/kino-sync
-
-FROM scratch AS sync-export
-COPY --from=sync-build /out/kino-sync /kino-sync
-
-FROM alpine:3.23 AS sync-runtime
-RUN apk add --no-cache ca-certificates imagemagick imagemagick-jpeg imagemagick-webp \
-    && addgroup -S -g 10001 kino \
-    && adduser -S -D -H -u 10001 -G kino kino \
-    && mkdir -p /sync \
-    && chown 10001:10001 /sync \
-    && chmod 700 /sync
-COPY --from=sync-build /out/kino-sync /usr/local/bin/kino-sync
-USER 10001:10001
-RUN set -eu; \
-    workdir=$(mktemp -d); \
-    cd "$workdir"; \
-    for codec in jpeg png webp; do \
-        convert -size 320x540 gradient:blue-red "$codec:input"; \
-        convert -limit area 24MP -limit disk 0 "$codec:-" -thumbnail '1920x1920>' \
-            -strip -quality 90 jpeg:- < input > "$codec.poster"; \
-        test "$(convert -regard-warnings "$codec.poster" -format '%m %wx%h' info:)" = 'JPEG 320x540'; \
-    done; \
-    montage jpeg.poster png.poster webp.poster -tile 3x1 -geometry 320x540+0+0 \
-        -background '#10151d' -strip jpeg:- > cover.poster; \
-    test "$(convert -regard-warnings cover.poster -format '%m %wx%h' info:)" = 'JPEG 960x540'; \
-    rm -r "$workdir"
-ENTRYPOINT ["/usr/local/bin/kino-sync"]
-
 FROM build AS server-build
 COPY --from=frontend /ui/internal/web/static/ui ./internal/web/static/ui
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/kino ./cmd/kino
 
 FROM alpine:3.23
 
-RUN apk add --no-cache ffmpeg intel-media-driver \
+RUN apk add --no-cache ffmpeg intel-media-driver ca-certificates imagemagick imagemagick-jpeg imagemagick-webp \
     && addgroup -S -g 10001 kino \
     && adduser -S -D -H -u 10001 -G kino kino \
     && mkdir -p /data /sync \
@@ -65,6 +35,19 @@ ENV KINO_LISTEN_ADDR=0.0.0.0:8090 \
     KINO_HWACCEL=auto
 
 USER 10001:10001
+RUN set -eu; \
+    workdir=$(mktemp -d); \
+    cd "$workdir"; \
+    for codec in jpeg png webp; do \
+        convert -size 320x540 gradient:blue-red "$codec:input"; \
+        convert -limit area 24MP -limit disk 0 "$codec:-" -thumbnail '1920x1920>' \
+            -strip -quality 90 jpeg:- < input > "$codec.poster"; \
+        test "$(convert -regard-warnings "$codec.poster" -format '%m %wx%h' info:)" = 'JPEG 320x540'; \
+    done; \
+    montage jpeg.poster png.poster webp.poster -tile 3x1 -geometry 320x540+0+0 \
+        -background '#10151d' -strip jpeg:- > cover.poster; \
+    test "$(convert -regard-warnings cover.poster -format '%m %wx%h' info:)" = 'JPEG 960x540'; \
+    rm -r "$workdir"
 EXPOSE 8090
 VOLUME ["/data"]
 
